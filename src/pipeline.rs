@@ -7,6 +7,7 @@ use crate::cli::{Flip, ReaderMode, RunArgs};
 use crate::output::{now_ts, Output, Record};
 use crate::read::{tesseract, vlm::Vlm, RawRead};
 use crate::stream::{CardStream, StreamEvent};
+use crate::preview::overlay::{Overlay, PState};
 use crate::tracker::{Track, TrackConfig};
 use crate::vision::detect::{self, DetectConfig, CARD_ASPECT};
 use crate::vision::quality::{self, QualityConfig, Reject};
@@ -76,6 +77,7 @@ pub struct Pipeline<'a> {
     last_vlm: Option<Instant>,
     debug_n: u64,
     prev_quad: Option<Quad>,
+    pub preview: Option<std::sync::Arc<crate::preview::Hub>>,
     pub stats: Stats,
 }
 
@@ -122,7 +124,7 @@ impl<'a> Pipeline<'a> {
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, last_vlm: None, debug_n: 0, prev_quad: None, stats: Stats::default() })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, last_vlm: None, debug_n: 0, prev_quad: None, preview: None, stats: Stats::default() })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -336,6 +338,14 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
     if live && !a.quiet {
         eprintln!("mtgcat: watching the camera; hold a card up (Ctrl-C to stop)");
     }
+    let hub = p.preview.clone();
+    let mut ov = Overlay::default();
+    let push = |ov: &mut Overlay| {
+        if let Some(h) = &hub {
+            ov.updated = Instant::now();
+            h.set_overlay(ov.clone());
+        }
+    };
     loop {
         if a.timeout > 0.0 && started.elapsed().as_secs_f64() > a.timeout {
             if !a.quiet {
@@ -364,6 +374,14 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
         let quad = p.locate(&img, !live);
         let card = quad.as_ref().and_then(|q| warp::warp_card(&img, q));
         let h = card.as_ref().map(|c| hash::dhash(&warp::crop_frac(c, ART_BOX)));
+        ov.quad = quad.filter(|_| card.is_some());
+        if ov.quad.is_none() {
+            ov.state = PState::Searching;
+            ov.guess = None;
+        } else if ov.state == PState::Searching {
+            ov.state = PState::Reading;
+        }
+        push(&mut ov);
         if card.is_some() {
             p.stats.with_card += 1;
         }
@@ -405,6 +423,16 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
         let att = p.read_card(&card);
         p.debug_save(&card, att.as_ref());
         let Some(att) = att else { continue };
+        ov.rot180 = att.orient == Orient::Rot180;
+        ov.state = match (att.confident, att.reject) {
+            (true, _) => PState::Confident,
+            (false, Some(r)) => {
+                ov.reason = r.as_str().to_string();
+                PState::Poor
+            }
+            _ => PState::Reading,
+        };
+        push(&mut ov);
         if a.verbose >= 1 {
             eprintln!(
                 "mtgcat: {label} t={t:.2} {} {:?} conf {:.0} -> {} score {:.3} margin {:.3}{}",
@@ -432,7 +460,10 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
         }
         p.stats.confident += 1;
         let id = att.id().unwrap().clone();
-        let Some(ev) = stream.observe(&id) else { continue };
+        let ev = stream.observe(&id);
+        ov.guess = stream.voter.leader().map(|(n, v)| (n.to_string(), v));
+        push(&mut ov);
+        let Some(ev) = ev else { continue };
         let source = (!live).then_some(label.as_str());
         let accepted = |name: &str| !a.confirm || confirm(name);
         match ev {
@@ -442,6 +473,8 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     continue;
                 }
                 p.stats.printed += 1;
+                ov.last_printed = Some(id.name.clone());
+                push(&mut ov);
                 out.emit(&record("card", &id, None, &att, votes, session, source))?;
             }
             StreamEvent::Corrected { session, id, previous, votes } => {
@@ -450,6 +483,8 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     continue;
                 }
                 p.stats.corrected += 1;
+                ov.last_printed = Some(id.name.clone());
+                push(&mut ov);
                 out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source))?;
             }
             _ => {}

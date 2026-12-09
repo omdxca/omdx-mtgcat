@@ -3,6 +3,7 @@ mod catalog;
 mod cli;
 mod output;
 mod pipeline;
+mod preview;
 mod read;
 mod stream;
 mod tracker;
@@ -100,6 +101,9 @@ fn real_main() -> Result<i32> {
     let mut out = output::Output::new(run_args.json, run_args.output.as_deref())?;
     let started = Instant::now();
     let mut p = pipeline::Pipeline::new(&cat, run_args.clone())?;
+    if run_args.preview.is_some() && run_args.input.is_some() {
+        eprintln!("mtgcat: --preview only works with the camera; ignoring it for --input");
+    }
     let code = if let Some(input) = &run_args.input {
         let mut src = capture::files::FileSource::new(input, 0.25)?;
         let c = pipeline::run(&mut p, &mut src, &mut out, false)?;
@@ -110,7 +114,10 @@ fn real_main() -> Result<i32> {
     } else {
         let dev = run_args.device.clone().unwrap_or_else(capture::v4l::default_device);
         let (w, h) = parse_size(&run_args.size);
-        let mut src = match capture::v4l::CameraSource::open(&dev, w, h, &run_args.format) {
+        let hub = run_args.preview.as_ref().map(|_| {
+            preview::Hub::new(preview::PreviewConfig { fps: run_args.preview_fps.clamp(0.5, 30.0), width: run_args.preview_width.clamp(160, 1920), ..Default::default() })
+        });
+        let mut src = match capture::v4l::CameraSource::open(&dev, w, h, &run_args.format, hub.clone()) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("mtgcat: {e:#}");
@@ -120,7 +127,21 @@ fn real_main() -> Result<i32> {
         if !run_args.quiet {
             eprintln!("mtgcat: camera {}", src.description);
         }
-        let c = pipeline::run(&mut p, &mut src, &mut out, true)?;
+        if let (Some(hub), Some(addr)) = (&hub, &run_args.preview) {
+            let bound = preview::start(hub, addr)?;
+            if !run_args.quiet {
+                eprintln!("mtgcat: preview at http://{bound}/  (mpv --profile=low-latency --demuxer-lavf-format=mpjpeg http://{bound}/)");
+                if preview::is_exposed(addr) {
+                    eprintln!("mtgcat: warning: {addr} is reachable from other machines and the preview has no password");
+                }
+            }
+            p.preview = Some(hub.clone());
+        }
+        let c = pipeline::run(&mut p, &mut src, &mut out, true);
+        if let Some(h) = &hub {
+            h.shutdown();
+        }
+        let c = c?;
         if run_args.verbose > 0 {
             eprintln!("mtgcat: {}", pipeline::summary(&p, started.elapsed()));
         }

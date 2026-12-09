@@ -3,7 +3,8 @@
 //! OCR never works on stale images.
 
 use super::{Frame, FrameSource};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
+use crate::preview::{Hub, RawKind};
 use image::RgbImage;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,22 @@ use v4l::io::mmap::Stream;
 use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
 use v4l::{Device, FourCC};
+
+/// Turn a low-level V4L2 error into a message; "busy" gets a hint that names
+/// the fix (only one process can stream from a camera).
+pub fn explain(dev: &str, what: &str, err: &dyn std::fmt::Display) -> String {
+    let e = err.to_string();
+    if e.contains("busy") || e.contains("os error 16") {
+        format!(
+            "camera {dev} is busy: another program (mpv, ffmpeg, a browser, another mtgcat) is already using it, \
+             and only one program can read a camera at a time. Close it, or let mtgcat own the camera and watch \
+             through it: `mtgcat --preview` then `mpv --profile=low-latency --demuxer-lavf-format=mpjpeg http://127.0.0.1:8090/` \
+             (details: `man mtgcat`, section PREVIEW)"
+        )
+    } else {
+        format!("{what} on {dev}: {e}")
+    }
+}
 
 pub const BY_ID_GLOB_DIR: &str = "/dev/v4l/by-id";
 
@@ -75,12 +92,12 @@ pub fn yuyv_to_rgb(buf: &[u8], w: u32, h: u32) -> Option<RgbImage> {
 }
 
 impl CameraSource {
-    pub fn open(path: &str, width: u32, height: u32, format: &str) -> Result<Self> {
+    pub fn open(path: &str, width: u32, height: u32, format: &str, hub: Option<Arc<Hub>>) -> Result<Self> {
         if !Path::new(path).exists() {
             bail!("camera {path} not found (is it plugged in? `ls /dev/video*`, `lsusb`)");
         }
-        let dev = Device::with_path(path).with_context(|| format!("open {path} (permission? check `getfacl {path}` or the video group)"))?;
-        let caps = dev.query_caps()?;
+        let dev = Device::with_path(path).map_err(|e| anyhow!(explain(path, "cannot open (permission? check `getfacl` or the video group)", &e)))?;
+        let caps = dev.query_caps().map_err(|e| anyhow!(explain(path, "query capabilities", &e)))?;
         let want = match format {
             "yuyv" => vec![Pix::Yuyv],
             "mjpg" => vec![Pix::Mjpg],
@@ -92,7 +109,7 @@ impl CameraSource {
             fmt.width = width;
             fmt.height = height;
             fmt.fourcc = FourCC::new(if p == Pix::Mjpg { b"MJPG" } else { b"YUYV" });
-            let got = dev.set_format(&fmt)?;
+            let got = dev.set_format(&fmt).map_err(|e| anyhow!(explain(path, "set format", &e)))?;
             let ok = got.fourcc == fmt.fourcc;
             if ok {
                 chosen = Some((p, got));
@@ -105,35 +122,65 @@ impl CameraSource {
         let shared = Arc::new(Shared { latest: Mutex::new((0, None, None)), cv: Condvar::new() });
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st) = (shared.clone(), stop.clone());
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let dev_path = path.to_string();
+        let (rw, rh) = (fmt.width, fmt.height);
+        let kind = if pix == Pix::Mjpg { RawKind::Mjpg } else { RawKind::Yuyv(rw, rh) };
         let thread = std::thread::Builder::new().name("capture".into()).spawn(move || {
             let mut stream = match Stream::with_buffers(&dev, Type::VideoCapture, 4) {
                 Ok(s) => s,
                 Err(e) => {
+                    let msg = explain(&dev_path, "start stream", &e);
+                    let _ = ready_tx.send(Err(msg.clone()));
                     let mut g = sh.latest.lock().unwrap();
-                    g.2 = Some(format!("start stream: {e}"));
+                    g.2 = Some(msg);
                     sh.cv.notify_all();
                     return;
                 }
             };
+            let mut announced = false;
             while !st.load(Ordering::Relaxed) {
                 match stream.next() {
                     Ok((buf, meta)) => {
                         let n = (meta.bytesused as usize).min(buf.len());
                         let n = if n == 0 { buf.len() } else { n };
+                        if let Some(h) = &hub {
+                            if h.want_raw() {
+                                h.push_raw(kind, buf[..n].to_vec());
+                            }
+                        }
+                        if !announced {
+                            announced = true;
+                            let _ = ready_tx.send(Ok(()));
+                        }
                         let mut g = sh.latest.lock().unwrap();
                         g.0 += 1;
                         g.1 = Some(buf[..n].to_vec());
                         sh.cv.notify_all();
                     }
                     Err(e) => {
+                        let msg = explain(&dev_path, "capture", &e);
+                        let _ = ready_tx.send(Err(msg.clone()));
                         let mut g = sh.latest.lock().unwrap();
-                        g.2 = Some(format!("capture: {e}"));
+                        g.2 = Some(msg);
                         sh.cv.notify_all();
                         return;
                     }
                 }
             }
         })?;
+        match ready_rx.recv_timeout(Duration::from_secs(8)) {
+            Ok(Ok(())) => {}
+            Ok(Err(msg)) => {
+                stop.store(true, Ordering::Relaxed);
+                let _ = thread.join();
+                bail!("{msg}");
+            }
+            Err(_) => {
+                stop.store(true, Ordering::Relaxed);
+                bail!("camera {path} produced no frame within 8 s");
+            }
+        }
         Ok(CameraSource { shared, stop, seen: 0, width: fmt.width, height: fmt.height, pix, start: Instant::now(), thread: Some(thread), description })
     }
 

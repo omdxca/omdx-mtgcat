@@ -1,0 +1,265 @@
+//! Annotations drawn on preview frames: the detected card outline coloured by
+//! state, the title-strip box, the current guess with its vote count and the
+//! last printed name. Pure drawing code (8x8 bitmap font from `font8x8`, own
+//! line and rectangle routines), so it is unit tested without a camera.
+
+use crate::vision::warp::TITLE_BOX;
+use crate::vision::Quad;
+use image::{Rgb, RgbImage};
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PState {
+    /// No card found in the frame.
+    Searching,
+    /// Card found but frames are blurry / glared / too dark: not reading.
+    Poor,
+    /// Card found, reading, no confident result yet.
+    Reading,
+    /// The last read was confident.
+    Confident,
+}
+
+impl PState {
+    pub fn color(self) -> Rgb<u8> {
+        match self {
+            PState::Searching => Rgb([170, 170, 170]),
+            PState::Poor => Rgb([255, 150, 0]),
+            PState::Reading => Rgb([255, 225, 0]),
+            PState::Confident => Rgb([0, 230, 90]),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            PState::Searching => "SEARCHING",
+            PState::Poor => "POOR PICTURE",
+            PState::Reading => "READING",
+            PState::Confident => "CONFIDENT",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Overlay {
+    /// Card outline in capture-frame pixels.
+    pub quad: Option<Quad>,
+    pub state: PState,
+    /// Why the picture is poor ("blurry", "glare", ...).
+    pub reason: String,
+    /// The title was best read with the card turned 180 degrees.
+    pub rot180: bool,
+    /// Current leading name and its votes.
+    pub guess: Option<(String, u32)>,
+    pub last_printed: Option<String>,
+    /// When the pipeline last updated this (the encoder drops the outline when stale).
+    pub updated: Instant,
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, updated: Instant::now() }
+    }
+}
+
+fn glyph(c: char) -> [u8; 8] {
+    let i = if (c as u32) < 128 && (c as u32) >= 32 { c as usize } else { '?' as usize };
+    font8x8::legacy::BASIC_LEGACY[i]
+}
+
+pub fn text_width(s: &str, scale: u32) -> u32 {
+    s.chars().count() as u32 * 8 * scale
+}
+
+/// Draw `s` with its top-left at (x, y); returns the width drawn.
+pub fn draw_text(img: &mut RgbImage, x: i32, y: i32, s: &str, scale: u32, fg: Rgb<u8>) -> u32 {
+    let mut cx = x;
+    for c in s.chars() {
+        let g = glyph(c);
+        for (row, bits) in g.iter().enumerate() {
+            for col in 0..8 {
+                if bits >> col & 1 == 1 {
+                    fill_rect(img, cx + (col * scale) as i32, y + (row as u32 * scale) as i32, scale, scale, fg);
+                }
+            }
+        }
+        cx += (8 * scale) as i32;
+    }
+    (cx - x) as u32
+}
+
+pub fn fill_rect(img: &mut RgbImage, x: i32, y: i32, w: u32, h: u32, c: Rgb<u8>) {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    for yy in y.max(0)..(y + h as i32).min(ih) {
+        for xx in x.max(0)..(x + w as i32).min(iw) {
+            img.put_pixel(xx as u32, yy as u32, c);
+        }
+    }
+}
+
+/// Darken a rectangle so text on top stays readable on any background.
+pub fn shade_rect(img: &mut RgbImage, x: i32, y: i32, w: u32, h: u32) {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    for yy in y.max(0)..(y + h as i32).min(ih) {
+        for xx in x.max(0)..(x + w as i32).min(iw) {
+            let p = img.get_pixel_mut(xx as u32, yy as u32);
+            for c in p.0.iter_mut() {
+                *c = (*c as u32 * 35 / 100) as u8;
+            }
+        }
+    }
+}
+
+/// Line with thickness `t` (pixels), clipped to the image.
+pub fn draw_line(img: &mut RgbImage, a: (f32, f32), b: (f32, f32), t: u32, c: Rgb<u8>) {
+    let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs())).ceil().max(1.0) as i32;
+    // Cap the work for lines whose endpoints are far outside the frame.
+    let n = n.min(8000);
+    let r = (t as i32) / 2;
+    for i in 0..=n {
+        let f = i as f32 / n as f32;
+        let (x, y) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+        fill_rect(img, x.round() as i32 - r, y.round() as i32 - r, t, t, c);
+    }
+}
+
+pub fn draw_poly(img: &mut RgbImage, pts: &[(f32, f32)], t: u32, c: Rgb<u8>) {
+    for i in 0..pts.len() {
+        draw_line(img, pts[i], pts[(i + 1) % pts.len()], t, c);
+    }
+}
+
+/// Point on the card at fractions (u, v) of its width/height, mapped into the
+/// frame by bilinear interpolation of the quad corners (TL, TR, BR, BL).
+pub fn card_point(q: &Quad, u: f32, v: f32) -> (f32, f32) {
+    let top = (q[0].0 + (q[1].0 - q[0].0) * u, q[0].1 + (q[1].1 - q[0].1) * u);
+    let bot = (q[3].0 + (q[2].0 - q[3].0) * u, q[3].1 + (q[2].1 - q[3].1) * u);
+    (top.0 + (bot.0 - top.0) * v, top.1 + (bot.1 - top.1) * v)
+}
+
+/// Where the title strip is on the frame (upright, or with the card turned 180 degrees).
+pub fn title_poly(q: &Quad, rot180: bool) -> [(f32, f32); 4] {
+    let (x0, y0, x1, y1) = TITLE_BOX;
+    let (x0, y0, x1, y1) = if rot180 { (1.0 - x1, 1.0 - y1, 1.0 - x0, 1.0 - y0) } else { (x0, y0, x1, y1) };
+    [card_point(q, x0, y0), card_point(q, x1, y0), card_point(q, x1, y1), card_point(q, x0, y1)]
+}
+
+fn fit(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        t.push('~');
+        t
+    }
+}
+
+/// Draw the overlay. `scale` converts capture-frame coordinates to this image.
+pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
+    let col = ov.state.color();
+    let sc = |p: (f32, f32)| (p.0 * scale, p.1 * scale);
+    let thick = (img.width() / 320).max(2);
+    if let Some(q) = &ov.quad {
+        let pts: Vec<(f32, f32)> = q.iter().map(|&p| sc(p)).collect();
+        draw_poly(img, &pts, thick, col);
+        let tp: Vec<(f32, f32)> = title_poly(q, ov.rot180).iter().map(|&p| sc(p)).collect();
+        draw_poly(img, &tp, (thick / 2).max(1), Rgb([0, 220, 255]));
+    }
+    // Text panel, top-left.
+    let ts = (img.width() / 480).max(1);
+    let max_chars = (img.width() / (8 * ts)).saturating_sub(2) as usize;
+    let mut head = ov.state.label().to_string();
+    if ov.state == PState::Poor && !ov.reason.is_empty() {
+        head = format!("{head}: {}", ov.reason);
+    }
+    let mut lines: Vec<(String, Rgb<u8>)> = vec![(fit(&head, max_chars), col)];
+    if let Some((name, votes)) = &ov.guess {
+        lines.push((fit(&format!("guess: {name} x{votes}"), max_chars), Rgb([255, 255, 255])));
+    }
+    if let Some(name) = &ov.last_printed {
+        lines.push((fit(&format!("printed: {name}"), max_chars), Rgb([120, 255, 160])));
+    }
+    let pad = 4 * ts as i32;
+    let w = lines.iter().map(|l| text_width(&l.0, ts)).max().unwrap_or(0) + 2 * pad as u32;
+    let lh = 10 * ts;
+    shade_rect(img, 0, 0, w, lines.len() as u32 * lh + 2 * pad as u32);
+    for (i, (s, c)) in lines.iter().enumerate() {
+        draw_text(img, pad, pad + (i as u32 * lh) as i32, s, ts, *c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad() -> Quad {
+        [(100.0, 60.0), (300.0, 60.0), (300.0, 340.0), (100.0, 340.0)]
+    }
+
+    #[test]
+    fn quad_outline_uses_state_colour() {
+        for st in [PState::Poor, PState::Reading, PState::Confident] {
+            let mut img = RgbImage::from_pixel(400, 400, Rgb([0, 0, 0]));
+            let ov = Overlay { quad: Some(quad()), state: st, ..Default::default() };
+            draw_overlay(&mut img, &ov, 1.0);
+            assert_eq!(*img.get_pixel(200, 60), st.color(), "top edge, {st:?}");
+            assert_eq!(*img.get_pixel(100, 200), st.color(), "left edge, {st:?}");
+            assert_eq!(*img.get_pixel(200, 200), Rgb([0, 0, 0]), "inside untouched");
+        }
+    }
+
+    #[test]
+    fn outline_scales_with_the_image() {
+        let mut img = RgbImage::from_pixel(200, 200, Rgb([0, 0, 0]));
+        let ov = Overlay { quad: Some(quad()), state: PState::Confident, ..Default::default() };
+        draw_overlay(&mut img, &ov, 0.5);
+        assert_eq!(*img.get_pixel(100, 30), PState::Confident.color());
+    }
+
+    #[test]
+    fn title_box_sits_in_the_top_of_the_card() {
+        let t = title_poly(&quad(), false);
+        let (x0, y0, x1, y1) = TITLE_BOX;
+        assert!((t[0].0 - (100.0 + 200.0 * x0)).abs() < 0.01);
+        assert!((t[0].1 - (60.0 + 280.0 * y0)).abs() < 0.01);
+        assert!((t[2].0 - (100.0 + 200.0 * x1)).abs() < 0.01);
+        assert!((t[2].1 - (60.0 + 280.0 * y1)).abs() < 0.01);
+        let r = title_poly(&quad(), true);
+        assert!(r[0].1 > 60.0 + 280.0 * 0.8, "rotated title is at the bottom: {r:?}");
+    }
+
+    #[test]
+    fn no_quad_still_shows_state_text() {
+        let mut img = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
+        draw_overlay(&mut img, &Overlay::default(), 1.0);
+        let lit = img.pixels().filter(|p| **p == PState::Searching.color()).count();
+        assert!(lit > 30, "SEARCHING text drawn ({lit} px)");
+    }
+
+    #[test]
+    fn guess_and_printed_lines_are_drawn() {
+        let mut a = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
+        draw_overlay(&mut a, &Overlay::default(), 1.0);
+        let mut b = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
+        let ov = Overlay { guess: Some(("Strix Serenade".into(), 2)), last_printed: Some("Fog".into()), ..Default::default() };
+        draw_overlay(&mut b, &ov, 1.0);
+        assert!(b.pixels().filter(|p| **p == Rgb([255, 255, 255])).count() > 50, "guess text is white");
+        assert!(b.pixels().filter(|p| **p == Rgb([120, 255, 160])).count() > 20, "printed text is green");
+    }
+
+    #[test]
+    fn text_is_clipped_and_truncated_not_panicking() {
+        let mut img = RgbImage::new(100, 40);
+        draw_text(&mut img, 90, 30, "Long text off the edge", 2, Rgb([255, 255, 255]));
+        draw_text(&mut img, -50, -5, "left", 2, Rgb([255, 255, 255]));
+        assert_eq!(fit("abcdefghij", 5), "abcd~");
+        assert_eq!(fit("abc", 5), "abc");
+        let ov = Overlay { quad: Some([(-5000.0, -5000.0), (9000.0, 0.0), (9000.0, 9000.0), (0.0, 9000.0)]), ..Default::default() };
+        draw_overlay(&mut img, &ov, 1.0);
+    }
+
+    #[test]
+    fn glyph_for_non_ascii_is_question_mark() {
+        assert_eq!(glyph('é'), glyph('?'));
+        assert_ne!(glyph('A'), glyph('B'));
+    }
+}

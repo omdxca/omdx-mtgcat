@@ -44,6 +44,11 @@ impl Voter {
         self.emitted = None;
     }
 
+    /// Current leading name and its votes (for the preview overlay).
+    pub fn leader(&self) -> Option<(&str, u32)> {
+        self.tallies.first().map(|t| (t.0.name.as_str(), t.1))
+    }
+
     pub fn emitted(&self) -> Option<&str> {
         self.emitted.as_deref()
     }

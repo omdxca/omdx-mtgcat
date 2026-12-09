@@ -103,6 +103,16 @@ pub struct RunArgs {
     /// Also append printed lines to this file (text, or JSONL with --json)
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<PathBuf>,
+    /// Serve an MJPEG preview of the camera with overlays (default 127.0.0.1:8090),
+    /// for mpv / VLC / ffplay / a browser while mtgcat owns the camera
+    #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:8090")]
+    pub preview: Option<String>,
+    /// Preview frame rate cap
+    #[arg(long, default_value_t = 10.0, value_name = "FPS")]
+    pub preview_fps: f32,
+    /// Preview width in pixels (frames are shrunk to this)
+    #[arg(long, default_value_t = 960, value_name = "PX")]
+    pub preview_width: u32,
     /// Ask before printing each card: Enter accepts, r re-reads
     #[arg(long)]
     pub confirm: bool,

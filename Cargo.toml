@@ -15,6 +15,7 @@ ctrlc = "3"
 deunicode = "1"
 directories = "6"
 flate2 = "1"
+font8x8 = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 imageproc = { version = "0.27", default-features = false }
 serde = { version = "1", features = ["derive"] }
