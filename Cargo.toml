@@ -11,7 +11,7 @@ readme = "README.md"
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
-ctrlc = "3"
+ctrlc = { version = "3", features = ["termination"] }
 deunicode = "1"
 directories = "6"
 flate2 = "1"

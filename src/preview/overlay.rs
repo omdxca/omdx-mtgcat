@@ -51,13 +51,15 @@ pub struct Overlay {
     /// Current leading name and its votes.
     pub guess: Option<(String, u32)>,
     pub last_printed: Option<String>,
+    /// Focus position and sharpness, e.g. "focus 135 (locked) sharp 84".
+    pub focus: Option<String>,
     /// When the pipeline last updated this (the encoder drops the outline when stale).
     pub updated: Instant,
 }
 
 impl Default for Overlay {
     fn default() -> Self {
-        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, updated: Instant::now() }
+        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, updated: Instant::now() }
     }
 }
 
@@ -178,6 +180,9 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     if let Some(name) = &ov.last_printed {
         lines.push((fit(&format!("printed: {name}"), max_chars), Rgb([120, 255, 160])));
     }
+    if let Some(f) = &ov.focus {
+        lines.push((fit(f, max_chars), Rgb([140, 200, 255])));
+    }
     let pad = 4 * ts as i32;
     let w = lines.iter().map(|l| text_width(&l.0, ts)).max().unwrap_or(0) + 2 * pad as u32;
     let lh = 10 * ts;
@@ -255,6 +260,14 @@ mod tests {
         assert_eq!(fit("abc", 5), "abc");
         let ov = Overlay { quad: Some([(-5000.0, -5000.0), (9000.0, 0.0), (9000.0, 9000.0), (0.0, 9000.0)]), ..Default::default() };
         draw_overlay(&mut img, &ov, 1.0);
+    }
+
+    #[test]
+    fn focus_line_is_drawn() {
+        let mut img = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
+        let ov = Overlay { focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default() };
+        draw_overlay(&mut img, &ov, 1.0);
+        assert!(img.pixels().filter(|p| **p == Rgb([140, 200, 255])).count() > 40);
     }
 
     #[test]

@@ -2,6 +2,7 @@ mod capture;
 mod catalog;
 mod cli;
 mod output;
+mod focus;
 mod pipeline;
 mod preview;
 mod read;
@@ -30,6 +31,40 @@ fn load_catalog(dir: &std::path::Path) -> Result<catalog::Catalog, i32> {
             eprintln!("mtgcat: no card data in {}; run `mtgcat data update` first", dir.display());
             Err(3)
         }
+    }
+}
+
+/// Apply --focus / --exposure. Everything changed is restored on exit.
+fn setup_camera_controls(dev: &str, a: &cli::RunArgs, p: &mut pipeline::Pipeline) {
+    use focus::FocusMode;
+    let cam = match capture::controls::Cam::open(dev) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("mtgcat: cannot use camera controls ({e}); focus and exposure stay as they are");
+            return;
+        }
+    };
+    if a.exposure != "auto" {
+        match capture::controls::apply_exposure(&cam, &a.exposure) {
+            Ok(l) => l.iter().for_each(|l| eprintln!("mtgcat: {l}")),
+            Err(e) => eprintln!("mtgcat: --exposure ignored: {e}"),
+        }
+    }
+    match a.focus {
+        FocusMode::Sweep => match focus::FocusCtl::start_sweep(cam) {
+            Some(f) => {
+                if !a.quiet {
+                    eprintln!("mtgcat: focus: autofocus off, will search for the sharpest position (--focus auto to keep the camera's autofocus)");
+                }
+                p.focus = Some(f);
+            }
+            None => eprintln!("mtgcat: this camera has no manual focus; using its own"),
+        },
+        mode => match focus::apply_fixed(&cam, mode) {
+            Ok(Some(m)) if !a.quiet => eprintln!("mtgcat: {m}"),
+            Ok(_) => {}
+            Err(e) => eprintln!("mtgcat: --focus ignored: {e}"),
+        },
     }
 }
 
@@ -86,11 +121,24 @@ fn real_main() -> Result<i32> {
             println!("default: {}", capture::v4l::default_device());
             return Ok(0);
         }
+        Some(Command::Camera { device, focus, exposure }) => {
+            let dev = device.unwrap_or_else(capture::v4l::default_device);
+            let cam = capture::controls::Cam::open(&dev)?;
+            if focus.is_none() && exposure.is_none() {
+                println!("{dev}\n{}", capture::controls::describe(&cam));
+            } else {
+                for l in capture::controls::apply_persistent(&cam, focus.as_deref(), exposure.as_deref())? {
+                    println!("{l}");
+                }
+            }
+            return Ok(0);
+        }
         Some(Command::Run(r)) => r,
         None => cli.run,
     };
     let _ = ctrlc::set_handler(|| {
         if INTERRUPTED.swap(true, Ordering::SeqCst) {
+            capture::controls::restore_saved();
             std::process::exit(130);
         }
     });
@@ -117,9 +165,16 @@ fn real_main() -> Result<i32> {
         let hub = run_args.preview.as_ref().map(|_| {
             preview::Hub::new(preview::PreviewConfig { fps: run_args.preview_fps.clamp(0.5, 30.0), width: run_args.preview_width.clamp(160, 1920), ..Default::default() })
         });
+        // Remember the camera's focus/exposure settings before the stream starts (starting it
+        // resets autofocus on this camera), and put them back on exit.
+        let _restore_controls = capture::controls::RestoreGuard;
+        if let Ok(c) = capture::controls::Cam::open(&dev) {
+            c.remember(&capture::controls::MANAGED);
+        }
         let mut src = match capture::v4l::CameraSource::open(&dev, w, h, &run_args.format, hub.clone()) {
             Ok(s) => s,
             Err(e) => {
+                capture::controls::forget_saved(); // nothing was changed; do not touch a camera someone else is using
                 eprintln!("mtgcat: {e:#}");
                 return Ok(4);
             }
@@ -127,6 +182,7 @@ fn real_main() -> Result<i32> {
         if !run_args.quiet {
             eprintln!("mtgcat: camera {}", src.description);
         }
+        setup_camera_controls(&dev, &run_args, &mut p);
         if let (Some(hub), Some(addr)) = (&hub, &run_args.preview) {
             let bound = preview::start(hub, addr)?;
             if !run_args.quiet {

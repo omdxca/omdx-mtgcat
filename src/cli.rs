@@ -27,6 +27,17 @@ pub enum Command {
     },
     /// List capture-capable V4L2 devices
     Devices,
+    /// Show the camera's controls and current values; optionally set focus/exposure and leave them
+    Camera {
+        #[arg(short, long)]
+        device: Option<String>,
+        /// auto = continuous autofocus on; N = autofocus off at focus_absolute N
+        #[arg(long, value_name = "auto|N")]
+        focus: Option<String>,
+        /// auto = automatic exposure; N = manual exposure_time_absolute N (units of 100 us)
+        #[arg(long, value_name = "auto|N")]
+        exposure: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -103,6 +114,13 @@ pub struct RunArgs {
     /// Also append printed lines to this file (text, or JSONL with --json)
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<PathBuf>,
+    /// Focus: auto = camera's continuous autofocus; N = fixed focus_absolute; sweep = autofocus off,
+    /// search for the sharpest position on the card's title and re-search for new cards
+    #[arg(long, default_value = "sweep", value_name = "auto|sweep|N")]
+    pub focus: crate::focus::FocusMode,
+    /// Exposure: auto (camera default) or N = manual exposure_time_absolute (units of 100 us)
+    #[arg(long, default_value = "auto", value_name = "auto|N")]
+    pub exposure: String,
     /// Serve an MJPEG preview of the camera with overlays (default 127.0.0.1:8090),
     /// for mpv / VLC / ffplay / a browser while mtgcat owns the camera
     #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:8090")]

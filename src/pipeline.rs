@@ -78,6 +78,7 @@ pub struct Pipeline<'a> {
     debug_n: u64,
     prev_quad: Option<Quad>,
     pub preview: Option<std::sync::Arc<crate::preview::Hub>>,
+    pub focus: Option<crate::focus::FocusCtl>,
     pub stats: Stats,
 }
 
@@ -124,7 +125,7 @@ impl<'a> Pipeline<'a> {
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, last_vlm: None, debug_n: 0, prev_quad: None, preview: None, stats: Stats::default() })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, last_vlm: None, debug_n: 0, prev_quad: None, preview: None, focus: None, stats: Stats::default() })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -233,9 +234,14 @@ impl<'a> Pipeline<'a> {
                 self.last_vlm = Some(Instant::now());
                 // Prefer the orientation tesseract liked best; default upright.
                 // Ties (e.g. no tesseract text at all) keep the first, i.e. upright.
-                let mut pick: Option<&Attempt> = None;
+                // A turned or mirrored orientation is only trusted when tesseract is clearly
+                // better there; junk reads of a stylised title can fuzzy-match something at
+                // 0.7 in the wrong orientation and would send the vision model a mirrored strip.
+                let mut pick: Option<&Attempt> = gated_ok.iter().copied().find(|a| a.orient == Orient::Upright);
                 for a in &gated_ok {
-                    if pick.map_or(true, |p| a.score() > p.score()) {
+                    let base = pick.map_or(0.0, |p| p.score());
+                    let needed = if pick.map_or(false, |p| p.orient == Orient::Upright) { (base + 0.15).max(0.8) } else { base };
+                    if pick.is_none() && a.score() > base || a.score() > needed {
                         pick = Some(a);
                     }
                 }
@@ -338,6 +344,8 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
     if live && !a.quiet {
         eprintln!("mtgcat: watching the camera; hold a card up (Ctrl-C to stop)");
     }
+    let mut focus_roi: Option<Quad> = None;
+    let mut focus_last: Option<Quad> = None;
     let hub = p.preview.clone();
     let mut ov = Overlay::default();
     let push = |ov: &mut Overlay| {
@@ -387,6 +395,43 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
         }
         let prev_ref = stream.tracker.reference();
         let (track, ev) = stream.track(t, h);
+        if let Some(f) = p.focus.as_mut() {
+            // Sharpness of the title strip. While the lens is searching, the card can drop out of
+            // detection (it is blurry at most positions), so the search measures a region frozen
+            // at its start: the card's last known outline, or the middle of the frame if no card
+            // has been seen.
+            let cur_roi = quad.filter(|_| card.is_some());
+            let was_sweeping = f.is_sweeping();
+            let roi_was_none = focus_roi.is_none();
+            if !was_sweeping {
+                focus_roi = None;
+                if cur_roi.is_some() {
+                    focus_last = cur_roi;
+                }
+            } else if focus_roi.is_none() {
+                focus_roi = cur_roi.or(focus_last);
+            }
+            let session = matches!(ev, Some(StreamEvent::Session { .. }));
+            // A card appearing during a middle-of-frame search starts a proper search for it.
+            let card_arrived = session && was_sweeping && roi_was_none && cur_roi.is_some();
+            if card_arrived {
+                focus_roi = cur_roi;
+            }
+            let new_session = session && (!was_sweeping || card_arrived);
+            let measure_roi = if was_sweeping { focus_roi } else { cur_roi };
+            let strip = match measure_roi {
+                Some(q) if Some(q) == cur_roi => card.as_ref().map(|c| warp::crop_frac(c, warp::TITLE_BOX)),
+                Some(q) => warp::warp_card(&img, &q).map(|c| warp::crop_frac(&c, warp::TITLE_BOX)),
+                None => Some(warp::crop_frac(&img, (0.3, 0.3, 0.7, 0.7))),
+            };
+            let sharp = strip.map(|s| quality::measure(&s).sharpness as f64).unwrap_or(0.0);
+            for l in f.on_frame(t, Some(sharp), new_session) {
+                if !a.quiet {
+                    eprintln!("mtgcat: {l}");
+                }
+            }
+            ov.focus = Some(format!("{} sharp {:.0}", f.status(), sharp));
+        }
         if a.verbose >= 2 {
             if let (Some(h), Some(r)) = (h, prev_ref) {
                 eprintln!("mtgcat: frame t={t:.2} track {track:?} hash-diff {} quad {:?}", crate::tracker::hamming(h, r), quad.map(|q| q.map(|p| (p.0 as i32, p.1 as i32))));
@@ -417,6 +462,10 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
             continue;
         };
         if !matches!(track, Track::NewCard | Track::Swapped | Track::Same) || t - last_read < a.read_interval {
+            continue;
+        }
+        if p.focus.as_ref().map_or(false, |f| f.is_sweeping()) {
+            status(&mut last_status, "focusing", a.quiet);
             continue;
         }
         last_read = t;

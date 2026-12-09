@@ -1,5 +1,6 @@
 //! Frame sources: a V4L2 camera or image files.
 
+pub mod controls;
 pub mod files;
 pub mod v4l;
 
