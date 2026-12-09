@@ -23,6 +23,17 @@ pub struct Record<'a> {
     pub ocr_conf: f32,
     pub votes: u32,
     pub reader: &'a str,
+    /// "text" (title read) or "image" (picture match).
+    pub method: &'a str,
+    /// Picture matches: keypoint inliers of the best picture and of the best different card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inliers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner_up: Option<u32>,
+    /// Only with --set (and a picture match): set, collector_number, set_exact,
+    /// set_confidence, set_candidates.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub set: Option<&'a crate::art::SetInfo>,
     pub orient: &'a str,
     pub session: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,15 +59,25 @@ impl Output {
         if self.json {
             serde_json::to_string(r).unwrap_or_default()
         } else {
+            let set = r.set.map_or(String::new(), |s| s.suffix());
             match r.previous {
-                Some(p) => format!("{} (corrected, was: {p})", r.id.name),
-                None => r.id.name.clone(),
+                Some(p) => format!("{}{set} (corrected, was: {p})", r.id.name),
+                None => format!("{}{set}", r.id.name),
             }
         }
     }
 
     pub fn emit(&mut self, r: &Record) -> Result<()> {
         let line = self.line(r);
+        self.emit_line(&line)
+    }
+
+    pub fn is_json(&self) -> bool {
+        self.json
+    }
+
+    /// Write one already formatted line (e.g. a JSON event) to stdout and the file.
+    pub fn emit_line(&mut self, line: &str) -> Result<()> {
         let mut so = std::io::stdout().lock();
         // A closed pipe (e.g. `| head -1`) ends the program quietly.
         if writeln!(so, "{line}").and_then(|_| so.flush()).is_err() {
@@ -80,7 +101,7 @@ mod tests {
     #[test]
     fn text_and_json_lines() {
         let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
-        let r = Record { event: "corrected", id: &id, previous: Some("Frog"), score: 0.9, ocr_conf: 80.0, votes: 5, reader: "tesseract", orient: "upright", session: 2, source: None, ts: 1.0 };
+        let r = Record { event: "corrected", id: &id, previous: Some("Frog"), score: 0.9, ocr_conf: 80.0, votes: 5, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, orient: "upright", session: 2, source: None, ts: 1.0 };
         assert_eq!(Output { json: false, file: None }.line(&r), "Fog (corrected, was: Frog)");
         let j: serde_json::Value = serde_json::from_str(&Output { json: true, file: None }.line(&r)).unwrap();
         assert_eq!(j["event"], "corrected");
@@ -89,13 +110,35 @@ mod tests {
         assert!(j.get("set").is_none());
     }
     #[test]
+    fn set_fields_only_when_given() {
+        let id = CardIdentity { name: "Strix Serenade".into(), oracle_id: "x".into(), face: None, set: None };
+        let si = crate::art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![] };
+        let mut r = Record { event: "card", id: &id, previous: None, score: 0.9, ocr_conf: 0.0, votes: 2, reader: "image", method: "image", inliers: Some(150), runner_up: Some(12), set: None, orient: "upright", session: 1, source: None, ts: 1.0 };
+        let text = Output { json: false, file: None };
+        let json = Output { json: true, file: None };
+        assert_eq!(text.line(&r), "Strix Serenade");
+        let j: serde_json::Value = serde_json::from_str(&json.line(&r)).unwrap();
+        assert!(j.get("set").is_none() && j.get("collector_number").is_none());
+        assert_eq!(j["method"], "image");
+        assert_eq!(j["inliers"], 150);
+        r.set = Some(&si);
+        assert_eq!(text.line(&r), "Strix Serenade (mh3 #71)");
+        let j: serde_json::Value = serde_json::from_str(&json.line(&r)).unwrap();
+        assert_eq!(j["set"], "mh3");
+        assert_eq!(j["collector_number"], "71");
+        assert_eq!(j["set_exact"], true);
+        assert_eq!(j["set_confidence"], "exact");
+        assert!(j.get("set_candidates").is_none());
+    }
+
+    #[test]
     fn appends_to_file() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("cards.txt");
         std::fs::write(&p, "Old\n").unwrap();
         let mut o = Output::new(false, Some(&p)).unwrap();
         let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
-        let r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", orient: "upright", session: 1, source: None, ts: 1.0 };
+        let r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, orient: "upright", session: 1, source: None, ts: 1.0 };
         o.emit(&r).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "Old\nFog\n");
     }

@@ -7,7 +7,8 @@
 
 use crate::capture::{Frame, FrameSource};
 use crate::catalog::{matcher, CardIdentity, Catalog};
-use crate::cli::{Flip, ReaderMode, RunArgs};
+use crate::art;
+use crate::cli::{Flip, Method, ReaderMode, RunArgs};
 use crate::output::{now_ts, Output, Record};
 use crate::read::{tesseract, vlm::{self, Vlm, VlmWorker}, RawRead};
 use crate::stream::{CardStream, StreamEvent};
@@ -67,14 +68,45 @@ pub struct Attempt {
     pub read: Option<RawRead>,
     pub matched: Option<matcher::MatchResult>,
     pub confident: bool,
+    /// Picture match (--method image|both). For a title read it is only set when
+    /// the picture named the same card (then it supplies the set for --set).
+    pub art: Option<ArtHit>,
+}
+
+/// Result of one picture match.
+#[derive(Debug, Clone)]
+pub struct ArtHit {
+    pub id: CardIdentity,
+    pub inliers: u32,
+    pub runner_up: u32,
+    pub accepted: bool,
+    pub set: Option<art::SetInfo>,
+    pub ms: f64,
 }
 
 impl Attempt {
+    /// Title reads: fuzzy-match score. Picture matches: lead over the runner-up
+    /// (1 - runner-up inliers / best inliers).
     fn score(&self) -> f32 {
-        self.matched.as_ref().map_or(0.0, |m| m.score())
+        match (&self.matched, &self.art) {
+            (Some(m), _) => m.score(),
+            (None, Some(h)) if h.inliers > 0 => 1.0 - h.runner_up as f32 / h.inliers as f32,
+            _ => 0.0,
+        }
     }
     pub fn id(&self) -> Option<&CardIdentity> {
-        self.matched.as_ref().and_then(|m| m.best.as_ref()).map(|c| &c.id)
+        match &self.matched {
+            Some(m) => m.best.as_ref().map(|c| &c.id),
+            None => self.art.as_ref().map(|h| &h.id),
+        }
+    }
+    /// "image" for a picture match, "text" for a title read.
+    pub fn method(&self) -> &'static str {
+        if self.matched.is_none() && self.art.is_some() {
+            "image"
+        } else {
+            "text"
+        }
     }
 }
 
@@ -97,6 +129,9 @@ pub struct Pipeline<'a> {
     pub preview: Option<std::sync::Arc<crate::preview::Hub>>,
     pub focus: Option<crate::focus::FocusCtl>,
     pub stats: Stats,
+    /// Picture index (--method image|both).
+    pub art: Option<art::ArtIndex>,
+    pub art_cfg: art::MatchConfig,
 }
 
 #[derive(Debug, Default)]
@@ -111,13 +146,32 @@ pub struct Stats {
     pub confident: u64,
     pub printed: u64,
     pub corrected: u64,
+    pub art_calls: u64,
+    pub art_ms: f64,
+    pub disagreements: u64,
 }
 
 impl<'a> Pipeline<'a> {
     pub fn new(catalog: &'a Catalog, args: RunArgs) -> Result<Self> {
         let conf = Confidence { min_score: args.min_score, min_margin: args.min_margin, min_ocr_conf: args.min_ocr_conf, loose_score: args.loose_score, loose_margin: args.loose_margin };
         let qcfg = QualityConfig { min_sharpness: args.min_sharpness, max_glare: args.max_glare, ..Default::default() };
+        let art = if args.method != Method::Text {
+            let dir = args.data_dir.clone().unwrap_or_else(crate::catalog::index::default_data_dir);
+            let t0 = Instant::now();
+            let ix = art::ArtIndex::load(&dir)?;
+            if !args.quiet {
+                eprintln!("mtgcat: picture index: {} images, loaded in {} ms", ix.len(), t0.elapsed().as_millis());
+            }
+            if args.set && !ix.meta.printings_known && !args.quiet {
+                eprintln!("mtgcat: --set: the index does not know which printings share an artwork; sets are marked \"?\" (see `mtgcat index info`)");
+            }
+            Some(ix)
+        } else {
+            None
+        };
+        let art_cfg = args.art.config();
         let vlm = match args.reader {
+            _ if args.method == Method::Image => None,
             ReaderMode::Tesseract => None,
             mode => {
                 let v = Vlm::new(&args.endpoint, &args.model, Duration::from_secs(30));
@@ -136,13 +190,13 @@ impl<'a> Pipeline<'a> {
                 }
             }
         };
-        if args.reader != ReaderMode::Vlm && !tesseract::available() {
+        if args.method != Method::Image && args.reader != ReaderMode::Vlm && !tesseract::available() {
             anyhow::bail!("tesseract not found; install the tesseract-ocr and tesseract-ocr-eng packages");
         }
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default() })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default(), art, art_cfg })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -158,7 +212,7 @@ impl<'a> Pipeline<'a> {
         let oc = o.apply(card);
         let strip = warp::crop_frac(&oc, TITLE_CROPS[crop].rect);
         let q = quality::measure(&strip);
-        let mut a = Attempt { orient: o, crop, reject: None, vlm_ok: false, sharpness: q.sharpness, read: None, matched: None, confident: false };
+        let mut a = Attempt { orient: o, crop, reject: None, vlm_ok: false, sharpness: q.sharpness, read: None, matched: None, confident: false, art: None };
         let vlm_gate = QualityConfig { min_sharpness: self.args.vlm_min_sharpness, ..self.qcfg };
         a.vlm_ok = self.vlm.is_some() && quality::check(&q, &vlm_gate).is_ok();
         if let Err(r) = quality::check(&q, &self.qcfg) {
@@ -269,8 +323,79 @@ impl<'a> Pipeline<'a> {
         best
     }
 
+    /// Match the card's picture against the index, in the orientations --flip allows
+    /// (upright and turned; mirrored too with --flip auto when nothing is accepted).
+    pub fn read_art(&mut self, card: &RgbImage) -> Option<Attempt> {
+        let ix = self.art.as_ref()?;
+        let mut orients = self.orients(false).to_vec();
+        if self.args.flip == Flip::Auto {
+            orients.extend(self.orients(true));
+        }
+        let (o, m) = ix.query_oriented(card, &orients, &self.art_cfg);
+        self.stats.art_calls += 1;
+        self.stats.art_ms += m.ms();
+        let best = m.best()?;
+        let c = &ix.cards[best.idx];
+        let hit = ArtHit {
+            id: CardIdentity { name: c.name.clone(), oracle_id: c.oracle_id.clone(), face: c.face.clone(), set: None },
+            inliers: m.inliers(),
+            runner_up: m.runner_up,
+            accepted: m.accepted,
+            set: ix.set_info(&m),
+            ms: m.ms(),
+        };
+        if self.args.verbose >= 2 {
+            for (i, cd) in m.candidates.iter().take(3).enumerate() {
+                let a = &ix.cards[cd.idx];
+                eprintln!("mtgcat:   picture #{} {} [{}] {} inliers (coarse #{})", i + 1, a.name, a.print_label(), cd.inliers, cd.coarse_rank);
+            }
+        }
+        Some(Attempt { orient: o, crop: 0, reject: None, vlm_ok: false, sharpness: 0.0, read: None, matched: None, confident: m.accepted, art: Some(hit) })
+    }
+
+    /// One read with the chosen --method. `crosscheck` (--method both, after the
+    /// picture printed a name): also read the title once so disagreements show up.
+    pub fn read_any(&mut self, card: &RgbImage, crosscheck: bool) -> Vec<Attempt> {
+        match self.args.method {
+            Method::Text => self.read_card(card).into_iter().collect(),
+            Method::Image => {
+                self.vlm_want = None;
+                self.read_art(card).into_iter().collect()
+            }
+            Method::Both => {
+                let img = self.read_art(card);
+                if img.as_ref().is_some_and(|a| a.confident) {
+                    self.vlm_want = None;
+                    if !crosscheck {
+                        return img.into_iter().collect();
+                    }
+                    let txt = self.read_card(card);
+                    self.vlm_want = None;
+                    return img.into_iter().chain(txt).collect();
+                }
+                // Picture not conclusive: read the title. When both name the same
+                // card, keep the picture's set.
+                let mut txt = self.read_card(card);
+                if let (Some(t), Some(h)) = (txt.as_mut(), img.as_ref().and_then(|i| i.art.as_ref())) {
+                    if t.id().is_some_and(|id| id.name == h.id.name) {
+                        t.art = Some(h.clone());
+                    }
+                }
+                match txt {
+                    Some(t) => vec![t],
+                    None => img.into_iter().collect(),
+                }
+            }
+        }
+    }
+
     /// An exact match of a real card name with a clear lead (fast-accept rule).
+    /// A picture match is strong with twice the inliers the accept rule needs and
+    /// three times the runner-up.
     pub fn is_strong(&self, a: &Attempt) -> bool {
+        if let (None, Some(h)) = (&a.matched, &a.art) {
+            return h.accepted && h.inliers >= 2 * self.art_cfg.min_inliers && h.inliers as f32 >= 3.0 * h.runner_up as f32;
+        }
         a.confident && a.matched.as_ref().map_or(false, |m| m.score() >= 0.999 && m.margin() >= self.args.fast_margin)
     }
 
@@ -315,7 +440,7 @@ impl<'a> Pipeline<'a> {
         if self.args.verbose >= 1 {
             eprintln!("mtgcat: vlm read {:?} in {} ms -> score {:.3} margin {:.3}", r.text, r.millis, m.score(), m.margin());
         }
-        Some(Attempt { orient: d.orient, crop: d.crop, reject: None, vlm_ok: true, sharpness: 0.0, read: Some(r), matched: Some(m), confident })
+        Some(Attempt { orient: d.orient, crop: d.crop, reject: None, vlm_ok: true, sharpness: 0.0, read: Some(r), matched: Some(m), confident, art: None })
     }
 
     fn debug_save(&mut self, card: &RgbImage, a: Option<&Attempt>) {
@@ -355,15 +480,20 @@ fn whole_is_card(img: &RgbImage) -> bool {
     (ar / CARD_ASPECT - 1.0).abs() < 0.06
 }
 
-fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a: &'b Attempt, votes: u32, session: u64, source: Option<&'b str>) -> Record<'b> {
+fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a: &'b Attempt, votes: u32, session: u64, source: Option<&'b str>, want_set: bool) -> Record<'b> {
+    let pic = a.art.as_ref().filter(|h| h.id.name == id.name);
     Record {
+        method: a.method(),
+        inliers: pic.map(|h| h.inliers),
+        runner_up: pic.map(|h| h.runner_up),
+        set: pic.filter(|_| want_set).and_then(|h| h.set.as_ref()),
         event,
         id,
         previous,
         score: (a.score() * 1000.0).round() / 1000.0,
         ocr_conf: a.read.as_ref().map_or(0.0, |r| (r.confidence * 10.0).round() / 10.0),
         votes,
-        reader: a.read.as_ref().map_or("none", |r| r.reader),
+        reader: a.read.as_ref().map_or(if a.method() == "image" { "image" } else { "none" }, |r| r.reader),
         orient: a.orient.name(),
         session,
         source,
@@ -401,6 +531,9 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
     if live && !a.quiet {
         eprintln!("mtgcat: watching the camera; hold a card up (Ctrl-C to stop)");
     }
+    // --method both: title read once more after the picture printed; names each method gave this session.
+    let mut crosschecked = false;
+    let mut seen: (Option<String>, Option<String>) = (None, None);
     let mut focus_roi: Option<Quad> = None;
     let mut focus_last: Option<Quad> = None;
     let hub = p.preview.clone();
@@ -494,6 +627,10 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                 eprintln!("mtgcat: frame t={t:.2} track {track:?} hash-diff {} quad {:?}", crate::tracker::hamming(h, r), quad.map(|q| q.map(|p| (p.0 as i32, p.1 as i32))));
             }
         }
+        if matches!(ev, Some(StreamEvent::Session { .. } | StreamEvent::Gone { .. })) {
+            crosschecked = false;
+            seen = (None, None);
+        }
         if let Some(ev) = ev {
             match ev {
                 StreamEvent::Session { session, swapped } if live || a.sequence => {
@@ -534,10 +671,14 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
         }
         if t - last_read >= a.read_interval {
             last_read = t;
-            let att = p.read_card(&card);
-            p.debug_save(&card, att.as_ref());
+            let crosscheck = a.method == Method::Both && !crosschecked && stream.voter.emitted().is_some();
+            if crosscheck {
+                crosschecked = true;
+            }
+            let got = p.read_any(&card, crosscheck);
+            p.debug_save(&card, got.first());
             p.submit_vlm(&card, tag, stream.voter.emitted().is_some());
-            atts.extend(att);
+            atts.extend(got);
             if !live {
                 // Files: wait for the answer so results don't depend on timing.
                 atts.extend(p.poll_vlm(tag, true));
@@ -557,8 +698,9 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
             push(&mut ov);
             if a.verbose >= 1 {
                 eprintln!(
-                    "mtgcat: {label} t={t:.2} {} {:?} conf {:.0} -> {} score {:.3} margin {:.3}{}",
+                    "mtgcat: {label} t={t:.2} {}{} {:?} conf {:.0} -> {} score {:.3} margin {:.3}{}",
                     att.orient.name(),
+                    att.art.as_ref().map_or(String::new(), |h| format!(" picture {} inliers (runner-up {}, {:.0} ms)", h.inliers, h.runner_up, h.ms)),
                     att.read.as_ref().map_or("", |r| r.text.as_str()),
                     att.read.as_ref().map_or(0.0, |r| r.confidence),
                     att.id().map_or("-", |i| i.name.as_str()),
@@ -582,6 +724,23 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
             }
             p.stats.confident += 1;
             let id = att.id().unwrap().clone();
+            if a.method == Method::Both {
+                let slot = if att.method() == "image" { &mut seen.0 } else { &mut seen.1 };
+                let first = slot.is_none();
+                *slot = Some(id.name.clone());
+                if let (Some(pi), Some(tx)) = (&seen.0, &seen.1) {
+                    if pi != tx && first {
+                        p.stats.disagreements += 1;
+                        if !a.quiet {
+                            eprintln!("mtgcat: picture and title disagree: picture says {pi:?}, title says {tx:?}");
+                        }
+                        if out.is_json() {
+                            let j = serde_json::json!({"event": "disagree", "session": stream.tracker.session, "image": pi, "text": tx, "ts": (now_ts() * 1000.0).round() / 1000.0});
+                            out.emit_line(&j.to_string())?;
+                        }
+                    }
+                }
+            }
             let ev = stream.observe_read(&id, p.is_strong(&att));
             ov.guess = stream.voter.leader().map(|(n, v)| (n.to_string(), v));
             push(&mut ov);
@@ -597,7 +756,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     p.stats.printed += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
-                    out.emit(&record("card", &id, None, &att, votes, session, source))?;
+                    out.emit(&record("card", &id, None, &att, votes, session, source, a.set))?;
                 }
                 StreamEvent::Corrected { session, id, previous, votes } => {
                     if !accepted(&id.name) {
@@ -607,7 +766,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     p.stats.corrected += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
-                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source))?;
+                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source, a.set))?;
                 }
                 _ => {}
             }
@@ -621,8 +780,10 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
 
 pub fn summary(p: &Pipeline, elapsed: Duration) -> String {
     let s = &p.stats;
+    let pics = if s.art_calls > 0 { format!(" | picture matches {} (avg {:.0} ms)", s.art_calls, s.art_ms / s.art_calls as f64) } else { String::new() };
+    let dis = if s.disagreements > 0 { format!(" | disagreements {}", s.disagreements) } else { String::new() };
     format!(
-        "frames {} | with card {} | gated {} | OCR calls {} (avg {} ms) | VLM calls {} (avg {} ms) | confident reads {} | printed {} | corrected {} | {:.1}s",
+        "frames {} | with card {} | gated {} | OCR calls {} (avg {} ms) | VLM calls {} (avg {} ms){pics} | confident reads {} | printed {} | corrected {}{dis} | {:.1}s",
         s.frames,
         s.with_card,
         s.gated,

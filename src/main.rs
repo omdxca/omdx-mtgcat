@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ryan Warren
 // See LICENSE and NOTICE for details.
 
+mod art;
 mod capture;
 mod catalog;
 mod cli;
@@ -18,7 +19,7 @@ mod viewer;
 
 use anyhow::Result;
 use clap::Parser;
-use cli::{Cli, Command, DataCmd};
+use cli::{Cli, Command, DataCmd, IndexCmd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -89,6 +90,137 @@ fn parse_size(s: &str) -> (u32, u32) {
     s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920, 1080))
 }
 
+fn mb(b: u64) -> String {
+    format!("{:.0} MB", b as f64 / 1e6)
+}
+
+fn load_art(dir: &std::path::Path) -> Result<art::ArtIndex, i32> {
+    art::ArtIndex::load(dir).map_err(|e| {
+        eprintln!("mtgcat: {e:#}");
+        3
+    })
+}
+
+fn index_cmd(cmd: IndexCmd) -> Result<i32> {
+    match cmd {
+        IndexCmd::Build { bulk, images, manifest, bulk_file, keypoints, jobs, data_dir: d, quiet } => {
+            let dir = data_dir(&d);
+            if let Some(j) = jobs {
+                let _ = rayon::ThreadPoolBuilder::new().num_threads(j.max(1)).build_global();
+            }
+            let o = art::index::BuildOpts {
+                images: images.unwrap_or_else(|| art::index::images_dir(&dir, &bulk)),
+                manifest: manifest.unwrap_or_else(|| art::index::manifest_path(&dir, &bulk)),
+                bulk: bulk_file.unwrap_or_else(|| art::index::bulk_path(&dir, &bulk)),
+                bulk_name: bulk.clone(),
+                data_dir: dir.clone(),
+                keypoints: keypoints.clamp(10, 2000),
+                quiet,
+            };
+            if !o.images.is_dir() {
+                eprintln!("mtgcat: {}", art::index::missing_help(&dir));
+                return Ok(3);
+            }
+            if !quiet {
+                eprintln!("mtgcat: building the picture index from {} on {} threads", o.images.display(), rayon::current_num_threads());
+            }
+            let m = art::index::build(&o)?;
+            println!(
+                "picture index: {} images ({} skipped) in {:.1}s -> {} ({})",
+                m.count,
+                m.skipped,
+                m.build_secs,
+                art::index::index_dir(&dir).display(),
+                mb(art::ArtIndex::disk_bytes(&dir))
+            );
+            Ok(0)
+        }
+        IndexCmd::Info { data_dir: d } => {
+            let dir = data_dir(&d);
+            match art::index::read_meta(&dir) {
+                Some(m) => {
+                    let age_h = (output::now_ts() as u64).saturating_sub(m.built_at) / 3600;
+                    println!(
+                        "dir: {}\nsource: {} (other printings {})\nimages: {}\nskipped: {}\nkeypoints: {} total, up to {} per image\nsize on disk: {}\nbuilt: {} h ago in {:.1}s\nimages from: {}\nmanifest: {}",
+                        art::index::index_dir(&dir).display(),
+                        if m.bulk.is_empty() { "unique_artwork" } else { m.bulk.as_str() },
+                        if m.printings_known { "known: --set can say when a set is exact" } else { "not known: --set answers are marked unknown (fetch default_cards to fix)" },
+                        m.count,
+                        m.skipped,
+                        m.keypoints_total,
+                        m.keypoints_max,
+                        mb(art::ArtIndex::disk_bytes(&dir)),
+                        age_h,
+                        m.build_secs,
+                        m.images,
+                        m.manifest
+                    );
+                    Ok(0)
+                }
+                None => {
+                    println!("{}", art::index::missing_help(&dir));
+                    Ok(3)
+                }
+            }
+        }
+        IndexCmd::Query { files, top, data_dir: d, m } => {
+            let t0 = Instant::now();
+            let ix = match load_art(&data_dir(&d)) {
+                Ok(i) => i,
+                Err(c) => return Ok(c),
+            };
+            eprintln!("mtgcat: index loaded in {} ms", t0.elapsed().as_millis());
+            let cfg = m.config();
+            let orients = [vision::warp::Orient::Upright, vision::warp::Orient::Rot180, vision::warp::Orient::MirrorH, vision::warp::Orient::MirrorV];
+            for f in files {
+                let img = image::open(&f)?.to_rgb8();
+                let ar = img.height() as f32 / img.width() as f32;
+                let quad = if (ar / vision::detect::CARD_ASPECT - 1.0).abs() < 0.06 {
+                    let (w, h) = (img.width() as f32, img.height() as f32);
+                    Some([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+                } else {
+                    vision::detect::detect(&img, &vision::detect::DetectConfig::default(), None).map(|d| d.quad)
+                };
+                let Some(card) = quad.and_then(|q| vision::warp::warp_card(&img, &q)) else {
+                    println!("{}: no card found", f.display());
+                    continue;
+                };
+                let (o, r) = ix.query_oriented(&card, &orients, &cfg);
+                println!(
+                    "{}: {} ({} inliers, runner-up {}, {}, {:.0} ms = coarse {:.0} + re-rank {:.0})",
+                    f.display(),
+                    r.best().map_or("-", |c| ix.cards[c.idx].name.as_str()),
+                    r.inliers(),
+                    r.runner_up,
+                    if r.accepted { "accepted".to_string() } else { "not accepted".to_string() } + " " + o.name(),
+                    r.ms(),
+                    r.coarse_ms,
+                    r.rerank_ms
+                );
+                if let Some(si) = ix.set_info(&r) {
+                    println!("  set:{} [{}{}]", si.suffix(), si.set_confidence, if si.set_candidates.is_empty() { String::new() } else { format!(": {}", si.set_candidates.join(", ")) });
+                }
+                for c in r.candidates.iter().take(top) {
+                    let a = &ix.cards[c.idx];
+                    println!("  {:4} inliers  coarse #{:<3} {:.3}  {}{}  [{} {}] {}", c.inliers, c.coarse_rank, c.coarse, a.name, a.face.as_ref().map_or(String::new(), |f| format!(" ({f})")), a.set, a.collector_number, a.scryfall_id);
+                }
+            }
+            Ok(0)
+        }
+        IndexCmd::Eval { root, queries, trials, data_dir: d, verbose, m } => {
+            let t0 = Instant::now();
+            let ix = match load_art(&data_dir(&d)) {
+                Ok(i) => i,
+                Err(c) => return Ok(c),
+            };
+            eprintln!("mtgcat: index loaded in {} ms", t0.elapsed().as_millis());
+            let o = art::eval::EvalOpts { queries: queries.unwrap_or_else(|| root.join("tests/art-queries.tsv")), root, trials, cfg: m.config(), verbose };
+            print!("{}", art::eval::run(&ix, &o)?);
+            Ok(0)
+        }
+    }
+}
+
 fn real_main() -> Result<i32> {
     // `mtgcat mpv|vlc ... -- ...`: clap drops the `--` inside trailing arguments, so remember it.
     viewer::note_separator(std::env::args_os().skip(1));
@@ -133,6 +265,7 @@ fn real_main() -> Result<i32> {
             );
             return Ok(0);
         }
+        Some(Command::Index { cmd }) => return index_cmd(cmd),
         Some(Command::Devices) => {
             for l in capture::v4l::list_devices() {
                 println!("{l}");
@@ -167,6 +300,10 @@ fn real_main() -> Result<i32> {
         Ok(c) => c,
         Err(code) => return Ok(code),
     };
+    if run_args.method != cli::Method::Text && art::index::read_meta(&data_dir(&run_args.data_dir)).is_none() {
+        eprintln!("mtgcat: --method {}: {}", if run_args.method == cli::Method::Image { "image" } else { "both" }, art::index::missing_help(&data_dir(&run_args.data_dir)));
+        return Ok(3);
+    }
     let mut out = output::Output::new(run_args.json, run_args.output.as_deref())?;
     let started = Instant::now();
     let mut p = pipeline::Pipeline::new(&cat, run_args.clone())?;

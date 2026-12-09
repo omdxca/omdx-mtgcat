@@ -1,0 +1,13 @@
+# Picture-matching evaluation queries for `mtgcat index eval` (frames are local: samples/ is not in git).
+# path (relative to --root)	TL	TR	BR	BL	expected card name    (outer card corners, hand-marked, as in the prototype)
+# path	none	= a frame with no card (no-card control: random card-sized crops must not be accepted)
+samples/focus-after.jpg	712,146	1355,138	1360,1055	700,1058	Essence Filter
+samples/focus-before.jpg	712,146	1355,138	1360,1055	700,1058	Essence Filter
+samples/preview-frame.jpg	312,203	535,203	540,517	307,517	Essence Filter
+samples/live-card.jpg	986,388	1468,384	1494,1074	980,1074	Strix Serenade
+samples/live-card-2.jpg	986,388	1468,384	1494,1074	980,1074	Strix Serenade
+samples/live-card-3.jpg	986,388	1468,384	1494,1074	980,1074	Strix Serenade
+samples/desk-nocard.jpg	none
+samples/desk-blur-nocard.jpg	none
+samples/desk-blur-nocard-2.jpg	none
+samples/camera-test.jpg	none

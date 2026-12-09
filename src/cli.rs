@@ -29,6 +29,11 @@ pub enum Command {
         #[arg(long)]
         data_dir: Option<PathBuf>,
     },
+    /// Picture index for --method image (built from Scryfall small images)
+    Index {
+        #[command(subcommand)]
+        cmd: IndexCmd,
+    },
     /// List capture-capable V4L2 devices
     Devices,
     /// Show the camera preview in mpv, in kitty (kitty graphics) or in a window, and leave the terminal clean
@@ -66,6 +71,115 @@ pub enum DataCmd {
         #[arg(long)]
         data_dir: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum IndexCmd {
+    /// Build (or rebuild) the picture index from the downloaded Scryfall small
+    /// images (scripts/fetch-scryfall-images.sh). Runs on all cores.
+    Build {
+        /// Which download to index: unique_artwork (one image per artwork, the default)
+        /// or default_cards (every printing: better --set answers, about twice the size).
+        /// Must match the fetch script's -b
+        #[arg(long, default_value = crate::art::index::DEFAULT_BULK, value_name = "unique_artwork|default_cards")]
+        bulk: String,
+        /// Image directory (default <data-dir>/images/<bulk>/small)
+        #[arg(long)]
+        images: Option<PathBuf>,
+        /// Manifest written by the fetch script (default <data-dir>/images/<bulk>-small.tsv)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Scryfall bulk file for names, oracle ids, faces and artwork ids (default <data-dir>/images/<bulk>.jsonl)
+        #[arg(long)]
+        bulk_file: Option<PathBuf>,
+        /// Keypoints stored per image (more = larger index, slightly better re-ranking)
+        #[arg(long, default_value_t = crate::art::index::DEFAULT_KEYPOINTS)]
+        keypoints: usize,
+        /// Worker threads (default: all cores)
+        #[arg(short = 'j', long)]
+        jobs: Option<usize>,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(short, long)]
+        quiet: bool,
+    },
+    /// Show where the picture index is, its size and when it was built
+    Info {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Match card images or camera frames against the index and show the top candidates
+    Query {
+        /// Image files: a camera frame (the card is found first) or a card scan
+        files: Vec<PathBuf>,
+        /// Candidates to show
+        #[arg(short = 'n', long, default_value_t = 5)]
+        top: usize,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[command(flatten)]
+        m: ArtArgs,
+    },
+    /// Accuracy and timing over the recorded frames, synthetic photos and stills in samples/
+    Eval {
+        /// Directory holding samples/ (default: current directory)
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Query list (default <root>/tests/art-queries.tsv)
+        #[arg(long)]
+        queries: Option<PathBuf>,
+        /// Random jitter / glare trials per recorded frame
+        #[arg(long, default_value_t = 8)]
+        trials: usize,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(short, long)]
+        verbose: bool,
+        #[command(flatten)]
+        m: ArtArgs,
+    },
+}
+
+/// Picture-matching settings (shared by `run --method image|both` and `index query|eval`).
+#[derive(Args, Debug, Clone)]
+pub struct ArtArgs {
+    /// Picture matching: candidates kept from the quick comparison for keypoint re-ranking
+    #[arg(long, default_value_t = 50, value_name = "N")]
+    pub shortlist: usize,
+    /// Picture matching: keypoints taken from the camera card
+    #[arg(long, default_value_t = 800, value_name = "N")]
+    pub query_keypoints: usize,
+    /// Picture matching: inliers the best picture needs to be accepted
+    #[arg(long, default_value_t = 30, value_name = "N")]
+    pub min_inliers: u32,
+    /// Picture matching: ... and how many times the best different card's inliers
+    #[arg(long, default_value_t = 2.0, value_name = "X")]
+    pub inlier_ratio: f32,
+    /// Picture matching: part of the camera card to match, as x0,y0,x1,y1 fractions
+    #[arg(long, default_value = "0,0,1,1", value_name = "X0,Y0,X1,Y1", hide = true)]
+    pub match_region: String,
+}
+
+impl ArtArgs {
+    pub fn config(&self) -> crate::art::MatchConfig {
+        crate::art::MatchConfig { shortlist: self.shortlist.max(1), query_keypoints: self.query_keypoints.max(10), min_inliers: self.min_inliers, ratio: self.inlier_ratio, region: parse_region(&self.match_region) }
+    }
+}
+
+fn parse_region(s: &str) -> (f32, f32, f32, f32) {
+    let v: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    if v.len() == 4 { (v[0], v[1], v[2], v[3]) } else { (0.0, 0.0, 1.0, 1.0) }
+}
+
+/// How a card is recognised.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// Read the title (tesseract, vision model)
+    Text,
+    /// Match the card's picture against the Scryfall image index (`mtgcat index build`)
+    Image,
+    /// Picture first; read the title when the picture is not conclusive; report disagreements
+    Both,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +269,16 @@ pub struct RunArgs {
     /// Mirror handling
     #[arg(long, value_enum, default_value_t = Flip::Auto)]
     pub flip: Flip,
+    /// Recognise cards by title text, by picture, or both (picture first)
+    #[arg(long, value_enum, default_value_t = Method::Text)]
+    pub method: Method,
+    #[command(flatten)]
+    pub art: ArtArgs,
+    /// Also print the set and collector number of the matched printing, e.g.
+    /// "Strix Serenade (mh3 #71)" (picture matches only; JSON gains set fields)
+    #[arg(long)]
+    pub set: bool,
+    /// Title reader for --method text|both
     #[arg(long, value_enum, default_value_t = ReaderMode::Auto)]
     pub reader: ReaderMode,
     /// OpenAI-compatible endpoint of a vision model
