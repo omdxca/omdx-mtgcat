@@ -42,6 +42,23 @@ Outline colours: grey = no card (text only), orange = card found but the picture
 
 Options: `--preview [ADDR]` (use `0.0.0.0:8090` to share on the LAN; there is no password, so mtgcat warns), `--preview-fps N` (default 10), `--preview-width PX` (default 960). With nobody connected the preview costs nothing; with a viewer it uses roughly 20% of one core in its own thread, and a slow viewer only drops its own frames.
 
+### One command: `mtgcat mpv` and `mtgcat vlc`
+
+```sh
+mtgcat mpv                      # in kitty: preview in the terminal with kitty graphics; elsewhere: an mpv window
+mtgcat mpv --vo window          # force a normal mpv window (gpu)
+mtgcat mpv --focus 30 -o cards.txt          # reader options go to the preview reader it starts
+mtgcat mpv -- --vo-kitty-cols=100 --vo-kitty-rows=30   # after -- : options for mpv itself
+mtgcat vlc                      # VLC window on the same stream
+mtgcat vlc --cvlc               # cvlc instead of vlc
+```
+
+Both check the preview address (default `127.0.0.1:8090`, change it with `--preview ADDR`; put `--preview` before the `--`). If an mtgcat preview is already serving there, the player just attaches to it (and reader options are ignored, with a note). If nothing is serving, mtgcat starts a preview reader in the background (`mtgcat --preview ADDR ...`), waits until it answers (`--wait SECS`, default 20), opens the player, and stops that reader when the player exits (SIGINT, so the camera's focus/exposure settings are put back). If something that is not an mtgcat preview uses the port, it says so.
+
+- **mpv in kitty** (`--vo kitty`, or `--vo auto` inside kitty, detected by `$KITTY_WINDOW_ID` or `TERM=*kitty*`): runs `mpv --profile=low-latency --demuxer-lavf-format=mpjpeg --no-audio --vo=kitty --vo-kitty-use-shm=yes --vo-kitty-alt-screen=yes --really-quiet URL` (shared memory is dropped over ssh). Before mpv starts, mtgcat saves the terminal settings; after mpv exits (q, Ctrl-C, or mpv crashing) it deletes leftover kitty images, leaves the alternate screen, turns off mouse reporting, shows the cursor, restores the saved terminal settings, waits 0.2 s and discards pending input, which removes the stray characters kitty sends back as replies to mpv's queries. Press q in mpv to quit.
+- **Card names:** when mpv draws in this terminal, names and reader messages from a reader started by `mtgcat mpv` are held back and printed after mpv exits, so they don't overwrite the picture. Otherwise they are printed live on stdout. `--names live|after` overrides this. For live names while watching in kitty, add `-o cards.txt` and run `tail -f cards.txt` in another terminal. If you attached to a preview started elsewhere, names go wherever that mtgcat prints them.
+- **VLC** runs `vlc --network-caching=100 --live-caching=100 --no-one-instance URL`; VLC picks its MJPEG demuxer for the stream by itself. If `vlc` (or `cvlc`) is not installed, mtgcat says so and does not install it.
+
 ## Focus (the C920 starts out blurry for close cards)
 
 On this camera, starting a video stream leaves autofocus off and the lens at its far end (`focus_absolute` 0), and even with continuous autofocus switched on it never settled on a card lying 25-30 cm away: title sharpness stayed around 2-12, below the 20 gate, so nothing was read. mtgcat therefore sets the focus itself, straight through V4L2 (no `v4l2-ctl` needed):

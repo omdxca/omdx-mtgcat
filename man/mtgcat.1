@@ -14,6 +14,13 @@ mtgcat \- print the name of the Magic: The Gathering card in front of a USB came
 \fITEXT\fR
 .br
 .B mtgcat devices
+.br
+.B mtgcat mpv
+[\fIVIEWER/READER OPTIONS\fR] [\fB\-\-\fR \fIMPV OPTIONS\fR]
+.br
+.B mtgcat vlc
+[\fIVIEWER/READER OPTIONS\fR] [\fB\-\-\fR \fIVLC OPTIONS\fR]
+.br
 .SH DESCRIPTION
 Watches a V4L2 camera, finds a card, reads its title with
 .BR tesseract (1)
@@ -95,6 +102,25 @@ mpv \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-vo=kitty \-\-v
 .fi
 .PP
 URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /raw.jpg (camera frame without overlay), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, and the last printed name. The preview has no authentication; keep it on localhost unless the network is trusted.
+.SH VIEWER SUBCOMMANDS
+.B mtgcat mpv
+and
+.B mtgcat vlc
+show the preview stream in mpv or VLC. If an mtgcat preview already serves the preview address (default 127.0.0.1:8090, \fB\-\-preview\fR \fIADDR\fR), the player attaches to it; otherwise a preview reader is started in the background, and it is stopped (SIGINT) when the player exits. Reader options before \fB\-\-\fR (\fB\-\-focus\fR, \fB\-d\fR, \fB\-o\fR, \fB\-\-json\fR, ...) are passed to that reader. Options after \fB\-\-\fR go to the player unchanged.
+.TP
+.B \-\-vo auto|kitty|window
+mpv only. auto (default): kitty graphics inside kitty ($KITTY_WINDOW_ID or TERM containing kitty), otherwise a normal mpv window (gpu).
+.TP
+.B \-\-names auto|live|after
+Where card names from a reader started by this command go. auto (default): live, except for mpv in kitty, where they are printed after mpv exits and the terminal is restored. Use \fB\-o\fR \fIFILE\fR for a live record.
+.TP
+.B \-\-cvlc
+vlc only: use cvlc.
+.TP
+.B \-\-wait \fISECS\fR
+How long to wait for the preview to answer (default 20).
+.PP
+mpv in kitty runs with \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-no\-audio \-\-vo=kitty \-\-vo\-kitty\-use\-shm=yes (not over ssh) \-\-vo\-kitty\-alt\-screen=yes \-\-really\-quiet. After mpv exits, on every path (quit, Ctrl\-C, crash), mtgcat restores the saved terminal settings, resets kitty images, alternate screen and mouse reporting, and discards pending terminal replies. VLC runs with \-\-network\-caching=100 \-\-live\-caching=100 \-\-no\-one\-instance.
 .SH EXIT STATUS
 0 ok, 1 error, 2 usage, 3 no card data, 4 camera unavailable, 5 timeout.
 .SH FILES

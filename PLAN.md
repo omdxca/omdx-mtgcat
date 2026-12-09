@@ -472,6 +472,14 @@ Measured (buzz, release build):
 - Placement to print, recorded sequences (4 empty-desk frames, then 12 jittered card frames, fresh frames each run so the server's prompt cache can't help; file mode, which waits for each vision answer, so live is no slower): flat Essence Filter, tesseract only 1.2 s (3 votes); vision model only on GPU 1.9-2.0 s (2 strong reads); on the `-ngl 2` server 6.3-6.6 s. Strix Serenade leaning on the bottle (soft title, tesseract can't read it): GPU 2.2-4.0 s, `-ngl 2` server 6.5-9.9 s, one run of three printed nothing in 12 frames.
 - Accuracy, tesseract only, 0 wrong names in every set: scans 19/20 (=), photo 19/20 (was 17), upside 19/20 (=), mirrored 16/20 (was 17), dark 16/20 (was 15), blur 1 px 18/20 (was 15), blur 2 px 3/20 (was 1), blur 4 px and glare 0/20 (=). Sequences unchanged (blurry then clear, 4 swaps, fake Helix then corrected Bolt).
 
+### 15.6e Viewer subcommands (`mtgcat mpv`, `mtgcat vlc`)
+
+- `mtgcat mpv [viewer/reader options] [-- mpv options]`, same for `vlc`. Arguments after the subcommand are collected raw (argv is read before clap parses, because clap drops the `--` inside trailing arguments) and sorted in `src/viewer.rs`: viewer options (`--preview`, `--vo auto|kitty|window`, `--names auto|live|after`, `--cvlc`, `--wait`), reader options, and player options after `--`.
+- Port check: `GET /view`; mtgcat answers with `<title>mtgcat</title>`. Connection refused = start a reader child (`mtgcat --preview ADDR ...`, own process group, `PR_SET_PDEATHSIG` SIGINT). Something else = error.
+- mpv kitty: `--vo=kitty --vo-kitty-use-shm=yes` (not over ssh) `--vo-kitty-alt-screen=yes --really-quiet`. Terminal (from `/dev/tty`) termios saved before mpv; after mpv exits: kitty image delete, mouse off, leave alt screen, cursor, keypad normal, `tcsetattr` saved, 200 ms, `tcflush(TCIFLUSH)`. Tested in a pty: normal end, Ctrl-C and `kill -KILL` of mpv all leave icanon/echo on and end with the reset sequence. Checked by capturing escape sequences, not by looking at kitty.
+- Card names: held back and printed after exit when mpv draws in the terminal; live otherwise; `-o FILE` records live.
+- VLC 3.0.23 is installed; it picks the mjpeg demuxer for the stream itself. `vlc --network-caching=100 --live-caching=100 --no-one-instance`.
+
 ### 15.7 Known limitations (v0.0.1)
 
 - tesseract needs a reasonably sharp title (about 25 px or taller). With this camera, hold the card closer, so it fills more of the frame, and let focus settle, or run the vision server.
