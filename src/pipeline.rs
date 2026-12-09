@@ -592,8 +592,12 @@ impl PriceCtx {
                 }
                 Err(e) if d.silent || !m.print => {
                     let _ = e;
+                    if m.print {
+                        out.price_failed(m.session, &m.name)?;
+                    }
                 }
                 Err(e) => {
+                    out.price_failed(m.session, &m.name)?;
                     if !self.quiet {
                         eprintln!("mtgcat: no price for {}: {e}", m.name);
                     }
@@ -605,6 +609,7 @@ impl PriceCtx {
 
     pub(crate) fn poll(&mut self, out: &mut Output) -> Result<Vec<PreviewPrice>> {
         let d = self.svc.poll();
+        out.tick()?;
         self.emit(out, d)
     }
 

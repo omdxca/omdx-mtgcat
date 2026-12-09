@@ -14,6 +14,7 @@
 //! except to store a small overlay struct.
 
 pub mod overlay;
+pub mod stabilize;
 
 use anyhow::{Context, Result};
 use image::{Rgb, RgbImage};
@@ -65,7 +66,7 @@ pub struct Hub {
     clients: AtomicUsize,
     connections: AtomicUsize,
     raw: Mutex<RawSlot>,
-    overlay: Mutex<Overlay>,
+    overlay: Mutex<stabilize::Stabilizer>,
     out: Mutex<OutSlot>,
     out_cv: Condvar,
     stop: AtomicBool,
@@ -78,7 +79,7 @@ impl Hub {
             clients: AtomicUsize::new(0),
             connections: AtomicUsize::new(0),
             raw: Mutex::new(RawSlot { seq: 0, frame: None, last_push: None, last_mjpg: None }),
-            overlay: Mutex::new(Overlay::default()),
+            overlay: Mutex::new(stabilize::Stabilizer::default()),
             out: Mutex::new(OutSlot { seq: 0, jpeg: None }),
             out_cv: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -90,7 +91,7 @@ impl Hub {
     }
 
     pub fn set_overlay(&self, ov: Overlay) {
-        *self.overlay.lock().unwrap() = ov;
+        self.overlay.lock().unwrap().update(ov);
     }
 
     /// Cheap check for the capture thread: is a raw copy wanted right now?
@@ -216,7 +217,7 @@ pub fn render(hub: &Hub, kind: RawKind, data: &[u8]) -> Option<Vec<u8>> {
     let mut img = decode_raw(kind, data)?;
     let t_dec = t0.elapsed();
     let full_w = img.width();
-    let mut ov = hub.overlay.lock().unwrap().clone();
+    let mut ov = hub.overlay.lock().unwrap().view();
     if ov.updated.elapsed() > Duration::from_secs(6) {
         ov.quad = None; // pipeline is not updating (stalled); don't show a stale outline
         ov.cards.clear();
@@ -582,5 +583,102 @@ mod tests {
         let (seq, j) = hub.wait_frame(0, Duration::from_millis(30)).unwrap();
         assert_eq!((seq, j.as_slice()), (2, &[2u8][..]), "a slow client gets the newest frame, not the backlog");
         assert!(hub.wait_frame(seq, Duration::from_millis(30)).is_none());
+    }
+
+    /// Gaps between the parts a client receives while every core is busy with other work (as it is
+    /// during a picture search). Run by hand: `cargo test --release stress -- --ignored --nocapture`.
+    /// Returns (parts, median gap, 95th percentile, longest gap), in ms.
+    fn stream_gaps_under_load(nice_load: bool, secs: u64) -> (usize, u128, u128, u128) {
+        let hub = Hub::new(PreviewConfig { fps: 15.0, width: 960, quality: 72 });
+        let addr = serve(hub.clone(), "127.0.0.1:0").unwrap();
+        let (h1, h2) = (hub.clone(), hub.clone());
+        let mut img = RgbImage::new(1280, 720);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = Rgb([(x * 7 + y * 3) as u8, (x ^ y) as u8, (x * y / 97) as u8]);
+        }
+        let src = encode_jpeg(&img, 85).unwrap();
+        let enc = std::thread::spawn(move || encoder_loop(h1));
+        let cam = std::thread::spawn(move || {
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_secs(secs + 2) {
+                if h2.want_raw() {
+                    h2.push_raw(RawKind::Mjpg, src.clone());
+                }
+                std::thread::sleep(Duration::from_millis(33));
+            }
+        });
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(b"GET /stream.mjpg HTTP/1.0\r\n\r\n").unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let (mut buf, mut chunk, mut times) = (Vec::new(), [0u8; 65536], Vec::new());
+            let t0 = Instant::now();
+            let mut seen = 0usize;
+            while t0.elapsed() < Duration::from_secs(secs) {
+                match s.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+                // one boundary line per part
+                let marker = format!("--{BOUNDARY}");
+                let count = buf.windows(marker.len()).filter(|w| *w == marker.as_bytes()).count();
+                while seen < count {
+                    times.push(Instant::now());
+                    seen += 1;
+                }
+                if buf.len() > 4 << 20 {
+                    let keep = buf.len() - 1024;
+                    buf.drain(..keep);
+                    seen = 0;
+                }
+            }
+            times
+        });
+        std::thread::sleep(Duration::from_millis(1500)); // streaming; then start the load
+        let stop = Arc::new(AtomicBool::new(false));
+        let n = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let load: Vec<_> = (0..n)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    if nice_load {
+                        crate::sched::lower_current_thread(crate::sched::RECOGNITION_NICE);
+                    }
+                    let mut x = 1u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        for i in 0..100_000u64 {
+                            x = x.wrapping_mul(6364136223846793005).wrapping_add(i);
+                        }
+                        std::hint::black_box(x);
+                    }
+                })
+            })
+            .collect();
+        let times = client.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        for l in load {
+            l.join().unwrap();
+        }
+        hub.shutdown();
+        let _ = (enc.join(), cam.join());
+        // only the part of the run with the load on (it starts 1.5 s in)
+        let mut gaps: Vec<u128> = times.windows(2).skip(15).map(|w| w[1].duration_since(w[0]).as_millis()).collect();
+        let parts = gaps.len() + 1;
+        gaps.sort();
+        if gaps.is_empty() {
+            return (parts, 0, 0, 0);
+        }
+        (parts, gaps[gaps.len() / 2], gaps[gaps.len() * 95 / 100], *gaps.last().unwrap())
+    }
+
+    #[test]
+    #[ignore = "timing under CPU load; run by hand"]
+    fn stress_stream_keeps_flowing_while_all_cores_are_busy() {
+        let plain = stream_gaps_under_load(false, 8);
+        let nice = stream_gaps_under_load(true, 8);
+        eprintln!("load at normal priority : parts {} median {} ms p95 {} ms max {} ms", plain.0, plain.1, plain.2, plain.3);
+        eprintln!("load at lowered priority: parts {} median {} ms p95 {} ms max {} ms", nice.0, nice.1, nice.2, nice.3);
+        assert!(nice.0 > 40, "the stream flows");
+        assert!(nice.3 < 400, "no stall of 0.4 s or more: {nice:?}");
     }
 }

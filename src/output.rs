@@ -88,7 +88,29 @@ pub struct Output {
     json_file: Option<(u64, bool)>,
     /// csv: the columns (an existing file's header decides).
     csv_cols: Vec<String>,
+    /// --price in a structured format: card events wait here for their price (see `fold_prices`).
+    fold: bool,
+    pending: std::collections::VecDeque<Pending>,
 }
+
+/// How long a card waits for its price before it is written without one (the price client's own
+/// HTTP timeout is 10 s).
+const PRICE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A card (or corrected) event held back until its price arrives.
+struct Pending {
+    session: u64,
+    name: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+    /// The price answer: the fields to fold in, and its text.
+    price: Option<(serde_json::Map<String, serde_json::Value>, String)>,
+    /// The price will not come (no answer, or an error): write the card without it.
+    done: bool,
+    since: std::time::Instant,
+}
+
+/// Price fields that are not folded into the card (the card already has them).
+const PRICE_DUP_KEYS: &[&str] = &["event", "session", "name", "oracle_id", "scryfall_uri", "ts", "source", "track", "bbox"];
 
 /// An existing json `-o` file: (offset after the last item, or after `[`; has items).
 /// Empty or blank: None (a new array is started). Not an array: an error, nothing written.
@@ -180,7 +202,7 @@ impl Output {
             }
             None => None,
         };
-        let mut out = Output { format, file, last_card: None, finished: false, stdout_items: 0, json_file, csv_cols };
+        let mut out = Output { format, file, last_card: None, finished: false, stdout_items: 0, json_file, csv_cols, fold: false, pending: Default::default() };
         if format == Format::Json {
             out.write_stdout("[\n");
         }
@@ -193,7 +215,7 @@ impl Output {
 
     #[cfg(test)]
     pub fn plain(json: bool) -> Self {
-        Output { format: if json { Format::Jsonl } else { Format::Txt }, file: None, last_card: None, finished: false, stdout_items: 0, json_file: None, csv_cols: Vec::new() }
+        Output { format: if json { Format::Jsonl } else { Format::Txt }, file: None, last_card: None, finished: false, stdout_items: 0, json_file: None, csv_cols: Vec::new(), fold: false, pending: Default::default() }
     }
 
     /// One text (or, for --format json/jsonl, JSON) line of a card event.
@@ -220,7 +242,62 @@ impl Output {
             serde_json::Value::Object(m) => m,
             _ => Default::default(),
         };
+        if self.fold {
+            let session = fields.get("session").and_then(|v| v.as_u64()).unwrap_or(0);
+            self.pending.push_back(Pending { session, name: r.id.name.clone(), fields, price: None, done: false, since: std::time::Instant::now() });
+            return self.flush_pending(false);
+        }
         self.structured(Row { fields, price_text: None })
+    }
+
+    /// `--price` with json, jsonl, yaml, csv or html: instead of a separate `price` event (which has
+    /// a `name` too, so `.[]|.name` counted every card twice), the price is folded into its card's
+    /// item: a `price` object (json, jsonl, yaml), the price columns (csv) or the price cell (html).
+    /// The card is held back (in order) until its price arrives, fails, or [`PRICE_WAIT`] passes.
+    /// txt is unchanged: the price is a tab-indented line under the card's name.
+    pub fn fold_prices(&mut self) {
+        self.fold = self.format != Format::Txt;
+    }
+
+    /// The price is not coming for this card (lookup failed): write the card without it.
+    pub fn price_failed(&mut self, session: u64, name: &str) -> Result<()> {
+        if let Some(p) = self.pending.iter_mut().find(|p| !p.done && p.session == session && p.name == name) {
+            p.done = true;
+        }
+        self.flush_pending(false)
+    }
+
+    /// Writes held cards whose price arrived, failed or took too long; call it regularly.
+    pub fn tick(&mut self) -> Result<()> {
+        self.flush_pending(false)
+    }
+
+    fn flush_pending(&mut self, all: bool) -> Result<()> {
+        while let Some(front) = self.pending.front() {
+            if !(all || front.done || front.price.is_some() || front.since.elapsed() >= PRICE_WAIT) {
+                break;
+            }
+            let mut p = self.pending.pop_front().unwrap();
+            let mut text = None;
+            if let Some((fields, t)) = p.price.take() {
+                text = Some(t);
+                if self.format == Format::Csv {
+                    // one row per card: the price columns sit beside the card's
+                    for (k, v) in fields {
+                        p.fields.entry(k).or_insert(v);
+                    }
+                } else {
+                    // before `ts`, which stays last
+                    let ts = p.fields.remove("ts");
+                    p.fields.insert("price".into(), serde_json::Value::Object(fields));
+                    if let Some(ts) = ts {
+                        p.fields.insert("ts".into(), ts);
+                    }
+                }
+            }
+            self.structured(Row { fields: p.fields, price_text: text })?;
+        }
+        Ok(())
     }
 
     /// Text of a price line: indented under the card's line; with the card's name when another
@@ -240,10 +317,22 @@ impl Output {
             let line = self.price_line(p);
             return self.write(&format!("{line}\n"), true);
         }
-        let fields = match serde_json::to_value(p)? {
+        let mut fields = match serde_json::to_value(p)? {
             serde_json::Value::Object(m) => m,
             _ => Default::default(),
         };
+        if self.fold {
+            if let Some(h) = self.pending.iter_mut().find(|h| h.price.is_none() && !h.done && h.session == p.session && h.name == p.name) {
+                fields.retain(|k, _| !PRICE_DUP_KEYS.contains(&k.as_str()));
+                h.price = Some((fields, p.text.to_string()));
+                return self.flush_pending(false);
+            }
+            // The card was written already (it waited too long): a lone price event, with the card's
+            // name under `card`, so name-only consumers do not count it as a card.
+            if let Some(n) = fields.remove("name") {
+                fields.insert("card".into(), n);
+            }
+        }
         self.structured(Row { fields, price_text: Some(p.text.to_string()) })
     }
 
@@ -320,6 +409,7 @@ impl Output {
         if self.finished {
             return;
         }
+        let _ = self.flush_pending(true);
         let f = match self.format {
             // the -o file is closed after every item already
             Format::Json if self.stdout_items == 0 => "]\n".to_string(),
@@ -639,5 +729,118 @@ mod tests {
         assert!(t.contains("frames=10"), "{t}");
         let mut txt = Output::plain(false);
         assert!(txt.emit_event(serde_json::Map::new()).is_ok(), "txt ignores other events");
+    }
+
+    fn yaml_json(y: &yaml_rust2::Yaml) -> serde_json::Value {
+        use yaml_rust2::Yaml;
+        match y {
+            Yaml::Hash(h) => serde_json::Value::Object(h.iter().map(|(k, v)| (k.as_str().unwrap_or_default().to_string(), yaml_json(v))).collect()),
+            Yaml::Array(a) => serde_json::Value::Array(a.iter().map(yaml_json).collect()),
+            Yaml::Real(r) => r.parse::<f64>().map(Into::into).unwrap_or_default(),
+            Yaml::Integer(i) => (*i).into(),
+            Yaml::String(s) => s.clone().into(),
+            Yaml::Boolean(b) => (*b).into(),
+            _ => serde_json::Value::Null,
+        }
+    }
+
+    fn price_for(session: u64, name: &'static str, usd: f64) -> PriceEvent<'static> {
+        let mut f = serde_json::Map::new();
+        f.insert("scope".into(), "all_prints".into());
+        f.insert("usd_min".into(), usd.into());
+        PriceEvent { event: "price", session, name, oracle_id: "x", scryfall_uri: None, fields: f, source: None, ts: 3.0, text: "$0.10" }
+    }
+
+    fn id_of(n: &str) -> CardIdentity {
+        CardIdentity { name: n.into(), oracle_id: "x".into(), face: None, set: None }
+    }
+
+    #[test]
+    fn price_is_folded_into_the_card_item_so_names_are_not_counted_twice() {
+        for fmt in [Format::Yaml, Format::Json, Format::Jsonl] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("c.out");
+            let (a, b, c) = (id_of("A"), id_of("B"), id_of("C"));
+            let mut o = Output::new(fmt, Some(&p)).unwrap();
+            o.fold_prices();
+            let mut ra = sample(&a);
+            ra.session = 1;
+            let mut rb = sample(&b);
+            rb.session = 2;
+            let mut rc = sample(&c);
+            rc.session = 3;
+            o.emit(&ra).unwrap();
+            o.emit(&rb).unwrap();
+            o.emit(&rc).unwrap();
+            // nothing is written until the first card has its price
+            assert!(std::fs::read_to_string(&p).unwrap().trim().trim_matches(|c| c == '[' || c == ']').trim().is_empty(), "{fmt:?}: held");
+            // B's price arrives first: B waits behind A (order kept)
+            o.emit_price(&price_for(2, "B", 0.5)).unwrap();
+            assert!(!std::fs::read_to_string(&p).unwrap().contains("name"), "{fmt:?}: A still holds B back");
+            o.emit_price(&price_for(1, "A", 0.25)).unwrap();
+            o.price_failed(3, "C").unwrap();
+            o.finish();
+            let items: Vec<serde_json::Value> = match fmt {
+                Format::Yaml => yaml_list(&p).iter().map(yaml_json).collect(),
+                Format::Json => serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap(),
+                _ => std::fs::read_to_string(&p).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect(),
+            };
+            let names: Vec<&str> = items.iter().filter_map(|i| i["name"].as_str()).collect();
+            assert_eq!(names, ["A", "B", "C"], "{fmt:?}: one item per card, in order");
+            assert!(items.iter().all(|i| i["event"] == "card"), "{fmt:?}");
+            assert_eq!(items[0]["price"]["usd_min"].as_f64(), Some(0.25));
+            assert_eq!(items[1]["price"]["scope"], "all_prints");
+            assert!(items[0]["price"].get("name").is_none() && items[0]["price"].get("session").is_none());
+            assert!(items[2].get("price").is_none(), "failed lookup: card without price");
+            assert!(items[0].as_object().unwrap().keys().last().map(|k| k == "ts").unwrap_or(false), "ts stays last");
+        }
+    }
+
+    #[test]
+    fn folded_price_goes_to_csv_columns_and_the_html_cell() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.csv");
+        let a = id_of("A");
+        let mut o = Output::new(Format::Csv, Some(&p)).unwrap();
+        o.fold_prices();
+        o.emit(&sample(&a)).unwrap();
+        o.emit_price(&price_for(sample(&a).session, "A", 0.25)).unwrap();
+        o.finish();
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(t.lines().count(), 2, "{t}");
+        assert!(!t.contains(",price,") && t.contains("all_prints") && t.contains("0.25"), "{t}");
+        let h = d.path().join("c.html");
+        let mut o = Output::new(Format::Html, Some(&h)).unwrap();
+        o.fold_prices();
+        o.emit(&sample(&a)).unwrap();
+        o.emit_price(&price_for(sample(&a).session, "A", 0.25)).unwrap();
+        o.finish();
+        let t = std::fs::read_to_string(&h).unwrap();
+        assert_eq!(t.matches("<tr class=").count(), 1, "{t}");
+        assert!(t.contains("<td>$0.10</td>"), "{t}");
+    }
+
+    #[test]
+    fn unfolded_price_that_comes_too_late_is_named_card_not_name() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.yaml");
+        let mut o = Output::new(Format::Yaml, Some(&p)).unwrap();
+        o.fold_prices();
+        o.emit_price(&price_for(9, "Z", 1.0)).unwrap(); // no such card is waiting
+        o.finish();
+        let l: Vec<serde_json::Value> = yaml_list(&p).iter().map(yaml_json).collect();
+        assert_eq!(l.len(), 1);
+        assert!(l[0].get("name").is_none() && l[0]["card"] == "Z" && l[0]["event"] == "price");
+    }
+
+    #[test]
+    fn without_fold_price_events_stay_separate_and_txt_is_untouched() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.txt");
+        let mut o = Output::new(Format::Txt, Some(&p)).unwrap();
+        o.fold_prices(); // txt: no effect
+        o.emit(&sample(&id_of("A"))).unwrap();
+        o.emit_price(&price_for(sample(&id_of("A")).session, "A", 0.25)).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "A https://scryfall.com/card/m10/1/fog\n\t$0.10\n");
     }
 }

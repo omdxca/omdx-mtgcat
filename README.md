@@ -143,7 +143,7 @@ the range over all printings (`$0.25-$14.99`). It looks the price up on Scryfall
 for `--unique` repeats, so the overlay always shows the card in view, but it prints nothing; `--price`
 prints prices. Without `--preview` (or `mtgcat mpv|vlc`) it does nothing.
 
-Options: `--preview [ADDR]` (use `0.0.0.0:8090` to share on the LAN; there is no password, so mtgcat warns), `--preview-fps N` (default 10), `--preview-width PX` (default 960). With nobody connected the preview costs nothing; with a viewer it uses roughly 20% of one core in its own thread, and a slow viewer only drops its own frames.
+Options: `--preview [ADDR]` (use `0.0.0.0:8090` to share on the LAN; there is no password, so mtgcat warns), `--preview-fps N` (default 10), `--preview-width PX` (default 960). With nobody connected the preview costs nothing; with a viewer it uses roughly 20% of one core in its own thread, and a slow viewer only drops its own frames. While cards are being recognized the recognition runs at a lower CPU priority (since v0.0.8), so the picture search and tesseract do not stall the stream, and the overlay is steady: an outline or card mark stays 0.9 s after the last detection, a new colour must last 0.4 s, and outlines glide instead of jumping.
 
 ### One command: `mtgcat mpv` and `mtgcat vlc`
 
@@ -350,8 +350,13 @@ Strix Serenade
   arrives (usually well under a second) and is indented with a tab so it reads as part of the card above.
   If another card was printed in between, the line names its card (`\tFog: $0.10`). At the end of a run
   (end of `--input`, `--once`, Ctrl-C) mtgcat waits briefly for prices still on their way.
-- **JSON.** A separate `{"event":"price",...}` line with the card's `session`, `name`, `oracle_id`
-  (and `scryfall_uri` with `--link`): `scope` is `print` or `all_prints`. A print has `set`,
+- **Structured output (changed in v0.0.8).** The price is part of its card's item, not a second item with
+  the same `name` (that made `.[]|.name` list every card twice): in json, jsonl and yaml a `price`
+  object on the `card` item, in csv the price columns of the card's row, in html the price cell. The
+  card is written (in order) when its price has arrived, failed, or after 20 s; at the end of a run at
+  once. A price that comes later is written alone as `event: price` with the card's name under `card`.
+  Before v0.0.8 it was a separate `{"event":"price",...}` item (`session`, `name`, `oracle_id`). The
+  `price` object: `scope` is `print` or `all_prints`. A print has `set`,
   `collector_number`, `usd`, `usd_foil`, `usd_etched`, `eur`, `eur_foil`, `tix` (absent when Scryfall has
   none). The spread has `usd_min`/`usd_max` (and `usd_foil_*`, `usd_etched_*`, `eur_*`, `eur_foil_*`,
   `tix_*`), `print_count`, `priced_count` and a `prices` array with every printing's set, collector number,
@@ -384,18 +389,18 @@ $ mtgcat --method image --set --link --price --format yaml
   set_confidence: unknown
   scryfall_uri: "https://scryfall.com/card/mh3/71/strix-serenade"
   ...
-- event: price
-  name: Strix Serenade
-  scope: all_prints
-  print_count: 4
-  priced_count: 3
-  usd_min: 1.85
-  usd_max: 4.77
-  prices:
-  - set: pmh3
-    collector_number: "71p"
-    usd: 1.85
-  ...
+  price:                      # v0.0.8: inside the card's item, so `.[]|.name` lists the card once
+    scope: all_prints
+    print_count: 4
+    priced_count: 3
+    usd_min: 1.85
+    usd_max: 4.77
+    prices:
+    - set: pmh3
+      collector_number: "71p"
+      usd: 1.85
+    ...
+  ts: 1796857167.744
 ```
 
 - **json** (changed in v0.0.7): one JSON array holding every event of the run. On stdout `[` is written
@@ -422,12 +427,11 @@ $ mtgcat --method image --set --link --price --format yaml
 ```
 time,event,session,name,previous,set,collector_number,set_confidence,...,usd_min,usd_max,...,ts,detail
 2026-12-09T20:56:13.481Z,card,1,Strix Serenade,,mh3,71,unknown,,https://scryfall.com/card/mh3/71/strix-serenade,image,...
-2026-12-09T20:56:13.481Z,price,1,Strix Serenade,,,,,,https://scryfall.com/card/mh3/71/strix-serenade,,,,,,,,all_prints,,,,,,,1.85,4.77,...
 ```
 
 - **html**: output streams, so the page is written in three parts: the header (head, style, table
   head) as soon as mtgcat starts, one `<tr>` per event as it happens (the card name links to its Scryfall
-  page when there is a link; a price is its own row), and the closing tags when the run ends cleanly:
+  page when there is a link; the price is in the card's row), and the closing tags when the run ends cleanly:
   end of `--input`, `--once`, `--timeout`, Ctrl-C or `kill` (SIGINT/SIGTERM). After SIGKILL or a crash
   the page is left open, which browsers still display. `-o page.html` rewrites the file each run (an
   appended second page would not be valid HTML), and the file gets the same page as stdout.
@@ -435,7 +439,6 @@ time,event,session,name,previous,set,collector_number,set_confidence,...,usd_min
 ```
 $ mtgcat --format html -o cards.html      # Ctrl-C closes the page
 <tr class="card"><td>2026-12-09T20:56:13.673Z</td><td>card</td><td><a href="https://scryfall.com/card/mh3/71/strix-serenade">Strix Serenade</a></td><td>mh3?</td><td>71</td><td></td><td>image</td><td>0.835</td></tr>
-<tr class="price"><td>...</td><td>price</td><td><a href="...">Strix Serenade</a></td><td></td><td></td><td>$1.85–$4.77 across 4 prints (3 priced, foil $2.66–$13.16)</td><td></td><td></td></tr>
 ```
 
 Camera pixel format: `--pixel-format auto|mjpg|yuyv`. Before v0.0.5 `--format` was this option;

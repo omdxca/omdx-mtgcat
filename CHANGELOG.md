@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.0.8 (2026-12-09)
+
+- **Fix: `--price` no longer doubles the cards in json, jsonl, yaml, csv and html output.** The price was
+  a second item (`event: price`) that also had a `name`, so `yq '.[]|.name'` (or `jq '.[].name'`) listed
+  every card twice, and interleaved (A B C A B C) when several cards were in view. `--unique` was working:
+  each card had exactly one `card` item. Now the price is folded into its card's item: a `price` object
+  (json, jsonl, yaml; `scope`, `usd`, `usd_min`, `prices`, ... as before, without the fields the card
+  already has), the price columns on the card's row (csv) and the price cell of its row (html). Items keep
+  their order: a card is written once its price has arrived, the lookup failed, or 20 s have passed (at
+  the end of a run, at once); a card never waits behind a card that is not in the file. A price that
+  arrives after that is written alone as `event: price` with the card's name under `card` (not `name`).
+  txt is unchanged (the price is the tab-indented line under the name). `--unique` loads the new files
+  as before; old files with separate `price` items still load.
+  To fix an old file (python `yq` 3): `yq -y 'map(select(.event != "price"))' cards.yaml > cards.new.yaml`.
+- **Preview: stays smooth while recognition runs.** Cause: the picture search (rayon on every core) and
+  tesseract kept all cores busy for up to half a second, so the preview's capture, encoder and HTTP threads
+  waited for a core and the stream stalled, then caught up in a burst. Recognition now runs at a lower
+  priority (nice 8, set once the preview threads exist; the rayon workers and tesseract inherit it), so the
+  preview threads run first. Measured with all cores busy: longest gap between frames 331 ms to 178 ms,
+  95th percentile 179 ms to 120 ms.
+- **Preview: steady overlay.** The pipeline reports what it saw in each frame it processed, and one frame
+  without a detection removed the outline and all colours (flicker), `#N` marks vanished and returned, a
+  read flipping between "reading" and "poor picture" repainted the outline at each report, and outlines
+  jumped between reports. New `preview/stabilize.rs` between the pipeline and the encoder: an outline or a
+  card mark stays 0.9 s after the pipeline last saw it, with its colour and label; a new colour has to last
+  0.4 s (a confident read shows at once); outlines move 60% of the way to their new place at each report
+  (a jump of more than half the card is taken as is); a card that gets a new number in the same place is
+  not drawn twice.
+
+
 ## 0.0.7 (2026-12-09)
 
 - **Breaking: `--format json` (and `--json`) is now one JSON array**, not one object per line. On stdout

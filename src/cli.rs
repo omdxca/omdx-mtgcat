@@ -329,7 +329,7 @@ pub struct RunArgs {
     pub set: bool,
     /// Also look up the card's price on Scryfall (live API, cached 24 h) and print it on its own line
     /// after the name: `$1.23 (foil $4.56)` for a known printing (with --set), else the spread over all
-    /// printings, `$0.25-$14.99 across 23 prints`. JSON gets a separate `"event":"price"` record
+    /// printings, `$0.25-$14.99 across 23 prints`. json, jsonl and yaml get a `price` object in the card's item (csv: the price columns, html: the cell)
     #[arg(long)]
     pub price: bool,
     /// Where --price keeps its 24 h cache (default ~/.cache/mtgcat/prices); "none" = no cache

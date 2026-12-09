@@ -708,6 +708,23 @@ mod tests {
     }
 
     #[test]
+    fn preload_items_with_a_folded_price() {
+        // 0.0.8: the price is inside the card item (its set and collector number are the price's,
+        // not the card's); a late lone price event has `card`, not `name`
+        let d = tempfile::tempdir().unwrap();
+        let y = d.path().join("c.yaml");
+        std::fs::write(&y, "- event: card\n  name: Fog\n  session: 1\n  price:\n    scope: print\n    set: m10\n    collector_number: \"1\"\n    usd: 0.1\n  ts: 1.0\n- event: price\n  card: Opt\n  session: 2\n  usd_min: 0.1\n").unwrap();
+        let mut u = Unique::new(true);
+        assert!(u.preload(&y, Format::Yaml).unwrap().is_empty());
+        assert_eq!(u.seen_keys(), vec!["fog"], "one card, by name (no exact set on the card itself)");
+        let j = d.path().join("c.json");
+        std::fs::write(&j, "[\n{\"event\":\"card\",\"name\":\"Fog\",\"price\":{\"scope\":\"print\",\"set\":\"m10\"},\"session\":1},\n{\"event\":\"price\",\"card\":\"Opt\"}\n]\n").unwrap();
+        let mut u = Unique::new(true);
+        assert!(u.preload(&j, Format::Json).unwrap().is_empty());
+        assert_eq!(u.seen_keys(), vec!["fog"]);
+    }
+
+    #[test]
     fn sessions_are_separate_with_several_cards() {
         let mut u = Unique::new(false);
         assert_eq!(u.card_in(1, name("Fog")), Decision::Emit);

@@ -12,6 +12,7 @@ mod format;
 mod link;
 mod pipeline;
 mod price;
+mod sched;
 mod preview;
 mod multi;
 mod read;
@@ -374,6 +375,9 @@ fn real_main() -> Result<i32> {
         unique = Some(u);
     }
     let mut out = output::Output::open(out_format, run_args.output.as_deref(), run_args.multiple_cards)?;
+    if run_args.price {
+        out.fold_prices();
+    }
     let started = Instant::now();
     let mut p = pipeline::Pipeline::new(&cat, run_args.clone())?;
     if run_args.preview.is_some() && run_args.input.is_some() {
@@ -421,6 +425,11 @@ fn real_main() -> Result<i32> {
                 }
             }
             p.preview = Some(hub.clone());
+        }
+        if hub.is_some() {
+            // The camera, encoder and HTTP threads exist now: recognition (this thread, the rayon
+            // workers and tesseract it starts) yields to them, so the preview keeps flowing.
+            sched::lower_current_thread(sched::RECOGNITION_NICE);
         }
         let c = pipeline::run(&mut p, &mut src, &mut out, true, unique.as_mut());
         out.finish();
