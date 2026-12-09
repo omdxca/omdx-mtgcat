@@ -1,4 +1,4 @@
-.TH MTGCAT 1 "December 2026" "mtgcat 0.0.2" "User Commands"
+.TH MTGCAT 1 "December 2026" "mtgcat 0.0.4" "User Commands"
 .SH NAME
 mtgcat \- print the name of the Magic: The Gathering card in front of a USB camera
 .SH SYNOPSIS
@@ -12,6 +12,9 @@ mtgcat \- print the name of the Magic: The Gathering card in front of a USB came
 .br
 .B mtgcat match
 \fITEXT\fR
+.br
+.B mtgcat price
+\fINAME\fR|\fIID\fR [\fB\-\-json\fR]
 .br
 .B mtgcat devices
 .br
@@ -111,8 +114,19 @@ Picture matches only (also accepted by \fBmtgcat mpv\fR and \fBmtgcat vlc\fR, wh
 .B \-\-link
 Also print the card's Scryfall page URL after the name (also accepted by \fBmtgcat mpv\fR and \fBmtgcat vlc\fR). After a picture match it is the matched printing's page, \fBhttps://scryfall.com/card/SET/NUMBER/slug\fR, built from the picture index. Otherwise it is the card's own page from the name data (\fBmtgcat data update\fR stores it since v0.0.3; name data from older versions has none and \fBdata update\fR refetches once; until then the link is Scryfall's exact\-name search, which redirects to the card). Scryfall's utm_source parameter is removed. With \fB\-\-json\fR adds \fBscryfall_uri\fR. Off by default; output without it is unchanged.
 .TP
+.B \-\-price
+Look up the card's price on Scryfall and print it on its own line after the name (also accepted by \fBmtgcat mpv\fR and \fBmtgcat vlc\fR). The name is never held up: the lookup runs in the background and the price appears when it arrives, as a line indented with a tab, \fB$1.23 (foil $4.56)\fR (USD; etched as well when listed). The line starts with the card's name only when another card was printed in between. A printing's price is used when a picture match named the printing exactly and \fB\-\-set\fR is on (\fBGET /cards/{id}\fR); otherwise the spread over every printing is shown, \fB$0.25\(en$14.99 across 23 prints\fR (\fBGET /cards/search?q=!"NAME"&unique=prints\fR, all pages; prints without a USD price are left out of the range and counted, "(20 priced)"). With \fB\-\-json\fR a separate \fB{"event":"price",...}\fR record follows the card's, with usd, usd_foil, usd_etched, eur, eur_foil and tix (single printing) or *_min/*_max, print_count, priced_count and a \fBprices\fR array of every printing (set, collector_number, id and its prices). Requests carry \fBUser\-Agent: mtgcat/VERSION\fR and \fBAccept: application/json\fR and are at least 100 ms apart. Answers are cached for 24 hours in \fB~/.cache/mtgcat/prices/\fR. Without a connection a warning goes to stderr (once per 30 s) and no price is printed; names are unaffected. Off by default.
+.TP
+.B \-\-price\-cache \fIDIR\fR|none
+Where \fB\-\-price\fR keeps its cache (default ~/.cache/mtgcat/prices, honouring XDG_CACHE_HOME).
+.TP
 .B \-\-shortlist \fIN\fR, \-\-query\-keypoints \fIN\fR, \-\-min\-inliers \fIN\fR, \-\-inlier\-ratio \fIX\fR
 Picture matching: candidates re-ranked (50), keypoints from the camera card (800), and the accept rule: at least N inliers (30) and X times (2) the inliers of the best different card.
+.SH PRICE SUBCOMMAND
+.B mtgcat price
+\fINAME\fR|\fIID\fR [\fB\-\-json\fR] [\fB\-\-price\-cache\fR \fIDIR\fR|none]
+.PP
+One lookup without the camera: an exact card name gives the spread over all printings, a Scryfall card id (uuid) the price of that printing. Exit status 6 when Scryfall cannot be reached.
 .SH PICTURE MATCHING
 Download the Scryfall small images with \fBscripts/fetch\-scryfall\-images.sh\fR (one per artwork; \fB\-b default_cards\fR or \fBscripts/fetch\-scryfall\-images\-all\-prints.sh\fR for every printing), then run \fBmtgcat index build\fR (add \fB\-\-bulk default_cards\fR for the latter). The index holds hashes, a colour histogram and a thumbnail of each image's art for a quick shortlist, plus keypoint descriptors for re-ranking with RANSAC; matching never decodes images. \fBmtgcat index info\fR shows size and age; \fBmtgcat index query\fR prints the best candidates for image files; \fBmtgcat index eval\fR measures accuracy and speed on the frames in samples/ listed in tests/art\-queries.tsv.
 .PP
@@ -149,12 +163,14 @@ How long to wait for the preview to answer (default 20).
 .PP
 mpv in kitty runs with \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-no\-audio \-\-vo=kitty \-\-vo\-kitty\-use\-shm=yes (not over ssh) \-\-vo\-kitty\-alt\-screen=yes \-\-really\-quiet. After mpv exits, on every path (quit, Ctrl\-C, crash), mtgcat restores the saved terminal settings, resets kitty images, alternate screen and mouse reporting, and discards pending terminal replies. VLC runs with \-\-network\-caching=100 \-\-live\-caching=100 \-\-no\-one\-instance.
 .SH EXIT STATUS
-0 ok, 1 error, 2 usage, 3 no card data or no picture index, 4 camera unavailable, 5 timeout.
+0 ok, 1 error, 2 usage, 3 no card data or no picture index, 4 camera unavailable, 5 timeout, 6 price lookup failed (\fBmtgcat price\fR).
 .SH FILES
 ~/.local/share/mtgcat/names-v1.jsonl, meta.json
 .br
 ~/.local/share/mtgcat/images/ (Scryfall images and manifests from the fetch script)
 .br
 ~/.local/share/mtgcat/art/art\-v1.* (picture index)
+.br
+~/.cache/mtgcat/prices/ (\-\-price answers, 24 h)
 .br
 ~/.local/state/mtgcat/focus.tsv (remembered focus per camera)

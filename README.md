@@ -2,7 +2,7 @@
 
 Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints its name.
 v0.0.2 added picture matching (`--method image|both`) and, with `--set`, the set and collector number
-of the matched printing; v0.0.3 adds `--link`, the card's Scryfall page. See [CHANGELOG.md](CHANGELOG.md).
+of the matched printing; v0.0.3 added `--link`, the card's Scryfall page; v0.0.4 adds `--price`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -224,6 +224,44 @@ Strix Serenade https://scryfall.com/card/mh3/71/strix-serenade   (the card's own
   exact-name search, `https://scryfall.com/search?q=!"Name"`, which redirects to the card page.
 - Scryfall's `?utm_source=api` is removed. No network is used.
 - `mtgcat mpv` and `mtgcat vlc` pass `--link` to their reader.
+
+### Price (`--price`, off by default, v0.0.4)
+
+`--price` looks the card up on the Scryfall API and prints its price on its own line, after the name:
+
+```
+$ mtgcat --method image --set --price
+Strix Serenade (mh3 #71)
+	$2.03 (foil $3.03)
+$ mtgcat --price
+Strix Serenade
+	$1.85–$4.77 across 4 prints (3 priced, foil $2.66–$13.16)
+```
+
+- **Which price.** A printing known exactly (a picture match whose `set_confidence` is `exact`, with `--set`
+  on) gets that printing's price (`GET /cards/{id}`: `usd`, `usd_foil`, `usd_etched`). Everything else, i.e.
+  no `--set`, an ambiguous or unknown set, or a title read, gets the **spread over all printings**
+  (`GET /cards/search?q=!"NAME"&unique=prints`, every page): the lowest and highest USD price, nulls
+  ignored, and the number of printings. When some printings have no USD price, `(N priced)` says how many
+  count. Foil and etched ranges follow in the brackets. EUR and MTGO tix are in the JSON only.
+- **The name comes first.** The lookup runs in the background; the price line is printed when the answer
+  arrives (usually well under a second) and is indented with a tab so it reads as part of the card above.
+  If another card was printed in between, the line names its card (`\tFog: $0.10`). At the end of a run
+  (end of `--input`, `--once`, Ctrl-C) mtgcat waits briefly for prices still on their way.
+- **JSON.** A separate `{"event":"price",...}` line with the card's `session`, `name`, `oracle_id`
+  (and `scryfall_uri` with `--link`): `scope` is `print` or `all_prints`. A print has `set`,
+  `collector_number`, `usd`, `usd_foil`, `usd_etched`, `eur`, `eur_foil`, `tix` (absent when Scryfall has
+  none). The spread has `usd_min`/`usd_max` (and `usd_foil_*`, `usd_etched_*`, `eur_*`, `eur_foil_*`,
+  `tix_*`), `print_count`, `priced_count` and a `prices` array with every printing's set, collector number,
+  id and prices.
+- **Scryfall's rules.** `User-Agent: mtgcat/<version>`, `Accept: application/json`, at least 100 ms
+  between requests (one limiter for the whole process). Answers are cached for 24 h in
+  `~/.cache/mtgcat/prices/` (`XDG_CACHE_HOME` is honoured; `--price-cache DIR|none`).
+- **Offline.** A warning on stderr (`mtgcat: no price for X: cannot reach Scryfall ...`, then quiet for
+  30 s) and no price line; names are unaffected.
+- `mtgcat price "Strix Serenade"` (or a Scryfall card id) does one lookup without the camera, `--json` for
+  the event; useful to check what `--price` will show.
+- `mtgcat mpv` and `mtgcat vlc` pass `--price` to their reader.
 
 ## Vision model (optional)
 

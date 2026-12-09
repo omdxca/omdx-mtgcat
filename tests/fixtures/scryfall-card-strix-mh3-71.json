@@ -1,0 +1,22 @@
+{
+ "object": "card",
+ "id": "42ac5ac7-b2f9-4e6f-af41-7e42ac816374",
+ "oracle_id": "7ca3aa03-e62d-464a-9111-e754abe17f76",
+ "name": "Strix Serenade",
+ "set": "mh3",
+ "collector_number": "71",
+ "scryfall_uri": "https://scryfall.com/card/mh3/71/strix-serenade?utm_source=api",
+ "lang": "en",
+ "prices": {
+  "usd": "2.03",
+  "usd_foil": "3.03",
+  "usd_etched": null,
+  "eur": "2.05",
+  "eur_foil": "2.88",
+  "tix": "0.02"
+ },
+ "finishes": [
+  "nonfoil",
+  "foil"
+ ]
+}

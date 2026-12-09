@@ -9,7 +9,8 @@ use crate::capture::{Frame, FrameSource};
 use crate::catalog::{matcher, CardIdentity, Catalog};
 use crate::art;
 use crate::cli::{Flip, Method, ReaderMode, RunArgs};
-use crate::output::{now_ts, Output, Record};
+use crate::output::{now_ts, Output, PriceEvent, Record};
+use crate::price::{self, Done, Job, PriceClient, PriceService};
 use crate::read::{tesseract, vlm::{self, Vlm, VlmWorker}, RawRead};
 use crate::stream::{CardStream, StreamEvent};
 use crate::preview::overlay::{Overlay, PState};
@@ -523,7 +524,105 @@ fn confirm(name: &str) -> bool {
     }
 }
 
+/// A card that was printed and is waiting for its price (`--price`).
+struct PriceMeta {
+    session: u64,
+    name: String,
+    oracle_id: String,
+    link: Option<String>,
+    source: Option<String>,
+}
+
+/// `--price`: lookups run on a worker thread; answers are printed as `price` events when they arrive.
+struct PriceCtx {
+    svc: PriceService,
+    meta: std::collections::HashMap<u64, PriceMeta>,
+    next: u64,
+    quiet: bool,
+}
+
+impl PriceCtx {
+    fn new(a: &RunArgs) -> Self {
+        let cache = match a.price_cache.as_deref() {
+            Some("none") => None,
+            Some(d) => Some(std::path::PathBuf::from(d)),
+            None => price::default_cache_dir(),
+        };
+        PriceCtx { svc: PriceService::start(PriceClient::new(cache)), meta: Default::default(), next: 0, quiet: a.quiet }
+    }
+
+    fn submit(&mut self, lookup: price::Lookup, meta: PriceMeta) {
+        self.next += 1;
+        self.meta.insert(self.next, meta);
+        self.svc.submit(Job { tag: self.next, lookup });
+    }
+
+    fn emit(&mut self, out: &mut Output, done: Vec<Done>) -> Result<()> {
+        for d in done {
+            let Some(m) = self.meta.remove(&d.job.tag) else { continue };
+            match d.result {
+                Ok(report) => {
+                    let text = report.text();
+                    out.emit_price(&PriceEvent {
+                        event: "price",
+                        session: m.session,
+                        name: &m.name,
+                        oracle_id: &m.oracle_id,
+                        scryfall_uri: m.link.as_deref(),
+                        fields: report.fields(),
+                        source: m.source.as_deref(),
+                        ts: (now_ts() * 1000.0).round() / 1000.0,
+                        text: &text,
+                    })?;
+                }
+                Err(e) if d.silent => {
+                    let _ = e;
+                }
+                Err(e) => {
+                    if !self.quiet {
+                        eprintln!("mtgcat: no price for {}: {e}", m.name);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self, out: &mut Output) -> Result<()> {
+        let d = self.svc.poll();
+        self.emit(out, d)
+    }
+
+    fn drain(&mut self, out: &mut Output) -> Result<()> {
+        let idle = if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) { 3 } else { 12 };
+        let d = self.svc.drain(Duration::from_secs(idle));
+        self.emit(out, d)
+    }
+}
+
+/// What to look up for a printed card: the printing when a picture match named it exactly and
+/// `--set` is on, else every printing (the spread).
+fn price_lookup(a: &RunArgs, id: &CardIdentity, att: &Attempt) -> price::Lookup {
+    let print = att
+        .art
+        .as_ref()
+        .filter(|h| h.id.name == id.name && a.set)
+        .filter(|h| h.set.as_ref().is_some_and(|s| s.set_confidence == "exact"))
+        .map(|h| h.print.id.as_str());
+    price::lookup_for(&id.name, print)
+}
+
 pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool) -> Result<i32> {
+    let mut prices = p.args.price.then(|| PriceCtx::new(&p.args));
+    let r = run_loop(p, src, out, live, &mut prices);
+    // Prices still on their way arrive after the last card (also after Ctrl-C, briefly).
+    if let Some(pc) = prices.as_mut() {
+        let _ = pc.drain(out);
+    }
+    r
+}
+
+fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, prices: &mut Option<PriceCtx>) -> Result<i32> {
     let a = p.args.clone();
     let per_file = !live && !a.sequence;
     let tcfg = TrackConfig { absent_secs: a.absent, swap_bits: a.swap_bits, ..Default::default() };
@@ -570,6 +669,9 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
             return Ok(5);
         }
         let Some(Frame { img, t, label }) = src.next_frame()? else { break };
+        if let Some(pc) = prices.as_mut() {
+            pc.poll(out)?;
+        }
         if live && t < a.warmup {
             continue;
         }
@@ -768,7 +870,11 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     p.stats.printed += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
-                    out.emit(&record("card", &id, None, &att, votes, session, source, a.set, a.link.then(|| link_for(p.catalog, &id, &att))))?;
+                    let link = a.link.then(|| link_for(p.catalog, &id, &att));
+                    out.emit(&record("card", &id, None, &att, votes, session, source, a.set, link.clone()))?;
+                    if let Some(pc) = prices.as_mut() {
+                        pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string) });
+                    }
                 }
                 StreamEvent::Corrected { session, id, previous, votes } => {
                     if !accepted(&id.name) {
@@ -778,7 +884,11 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     p.stats.corrected += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
-                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, a.link.then(|| link_for(p.catalog, &id, &att))))?;
+                    let link = a.link.then(|| link_for(p.catalog, &id, &att));
+                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, link.clone()))?;
+                    if let Some(pc) = prices.as_mut() {
+                        pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string) });
+                    }
                 }
                 _ => {}
             }
@@ -814,6 +924,31 @@ pub fn summary(p: &Pipeline, elapsed: Duration) -> String {
 mod tests {
     use super::*;
     use crate::catalog::matcher::{best_matches, tests::fixture};
+
+    fn att_with_print(conf: &'static str) -> (CardIdentity, Attempt) {
+        let id = CardIdentity { name: "Strix Serenade".into(), oracle_id: "o".into(), face: None, set: None };
+        let print = art::PrintRef { id: "pid".into(), name: "Strix Serenade".into(), set: "mh3".into(), collector_number: "71".into() };
+        let set = art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: conf == "exact", set_confidence: conf, set_candidates: vec![] };
+        let hit = ArtHit { id: id.clone(), inliers: 100, runner_up: 5, accepted: true, set: Some(set), print, ms: 1.0 };
+        (id, Attempt { orient: Orient::Upright, crop: 0, reject: None, vlm_ok: false, sharpness: 0.0, read: None, matched: None, confident: true, art: Some(hit) })
+    }
+
+    #[test]
+    fn price_is_for_the_printing_only_when_known_exactly_and_asked_for() {
+        use crate::price::Lookup;
+        let mut a = <crate::cli::Cli as clap::Parser>::parse_from(["mtgcat"]).run;
+        let (id, att) = att_with_print("exact");
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Name("Strix Serenade".into()), "no --set: spread");
+        a.set = true;
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Print("pid".into()));
+        let (id, att) = att_with_print("ambiguous");
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Name("Strix Serenade".into()));
+        let (id, att) = att_with_print("unknown");
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Name("Strix Serenade".into()));
+        let (mut id, att) = att_with_print("exact");
+        id.name = "Other".into();
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Name("Other".into()), "picture named another card");
+    }
 
     #[test]
     fn confidence_rule_needs_all_three() {

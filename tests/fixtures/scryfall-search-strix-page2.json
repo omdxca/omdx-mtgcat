@@ -1,0 +1,50 @@
+{
+ "object": "list",
+ "total_cards": 4,
+ "has_more": false,
+ "data": [
+  {
+   "object": "card",
+   "id": "ef32f8e4-76ca-4edf-a77b-4c49c63123c4",
+   "oracle_id": "7ca3aa03-e62d-464a-9111-e754abe17f76",
+   "name": "Strix Serenade",
+   "set": "pmh3",
+   "collector_number": "71s",
+   "scryfall_uri": "https://scryfall.com/card/pmh3/71s/strix-serenade?utm_source=api",
+   "lang": "en",
+   "prices": {
+    "usd": null,
+    "usd_foil": "5.78",
+    "usd_etched": null,
+    "eur": null,
+    "eur_foil": "4.63",
+    "tix": null
+   },
+   "finishes": [
+    "foil"
+   ]
+  },
+  {
+   "object": "card",
+   "id": "5eccf31d-869d-4003-a92b-71b4f4b479ee",
+   "oracle_id": "7ca3aa03-e62d-464a-9111-e754abe17f76",
+   "name": "Strix Serenade",
+   "set": "mh3",
+   "collector_number": "327",
+   "scryfall_uri": "https://scryfall.com/card/mh3/327/strix-serenade?utm_source=api",
+   "lang": "en",
+   "prices": {
+    "usd": "4.77",
+    "usd_foil": "13.16",
+    "usd_etched": null,
+    "eur": "4.07",
+    "eur_foil": "10.47",
+    "tix": "0.02"
+   },
+   "finishes": [
+    "nonfoil",
+    "foil"
+   ]
+  }
+ ]
+}

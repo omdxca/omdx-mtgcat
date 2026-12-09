@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.4 (2026-12-09)
+
+- **`--price`** (off by default): look up the card on the Scryfall API and print the price on its own
+  line after the name, `$1.23 (foil $4.56)`. A printing known exactly (picture match, `--set`) gives that
+  printing (`/cards/{id}`); otherwise the spread over all printings, `$0.25–$14.99 across 23 prints`
+  (`/cards/search?q=!"NAME"&unique=prints`, all pages; nulls ignored). JSON: a separate
+  `{"event":"price"}` record with usd, usd_foil, usd_etched, eur, eur_foil, tix and, for a spread, min/max,
+  `print_count` and a `prices` array. Looks up in the background so the name is never delayed; 24 h disk
+  cache in `~/.cache/mtgcat/prices/`; `User-Agent: mtgcat/<version>`; at least 100 ms between requests;
+  offline gives one warning and no price.
+- **`mtgcat price NAME|ID`**: one lookup without the camera.
+- `--price-cache DIR|none`. `mtgcat mpv|vlc` pass `--price` through.
+- JSON key order of `price` events follows insertion (serde_json `preserve_order`).
+- The man page header said 0.0.2 in v0.0.3; fixed here.
+
 ## 0.0.3 (2026-12-09)
 
 - **`--link`** (off by default): print the card's Scryfall page after the name; JSON gains `scryfall_uri`.

@@ -34,6 +34,18 @@ pub enum Command {
         #[command(subcommand)]
         cmd: IndexCmd,
     },
+    /// Look up a card's price on Scryfall without the camera: a card name (spread over all
+    /// printings) or a Scryfall card id (that printing)
+    Price {
+        /// Exact card name, or a Scryfall card id (uuid)
+        query: String,
+        /// Print the `price` event as JSON, with the per-printing list
+        #[arg(long)]
+        json: bool,
+        /// Cache directory (default ~/.cache/mtgcat/prices); "none" = no cache
+        #[arg(long, value_name = "DIR|none")]
+        price_cache: Option<String>,
+    },
     /// List capture-capable V4L2 devices
     Devices,
     /// Show the camera preview in mpv, in kitty (kitty graphics) or in a window, and leave the terminal clean
@@ -278,6 +290,14 @@ pub struct RunArgs {
     /// "Strix Serenade (mh3 #71)" (picture matches only; JSON gains set fields)
     #[arg(long)]
     pub set: bool,
+    /// Also look up the card's price on Scryfall (live API, cached 24 h) and print it on its own line
+    /// after the name: `$1.23 (foil $4.56)` for a known printing (with --set), else the spread over all
+    /// printings, `$0.25-$14.99 across 23 prints`. JSON gets a separate `"event":"price"` record
+    #[arg(long)]
+    pub price: bool,
+    /// Where --price keeps its 24 h cache (default ~/.cache/mtgcat/prices); "none" = no cache
+    #[arg(long, value_name = "DIR|none")]
+    pub price_cache: Option<String>,
     /// Also print the card's Scryfall page URL (the matched printing's page for a picture match,
     /// else the card's own page); JSON gains `scryfall_uri`
     #[arg(long)]
