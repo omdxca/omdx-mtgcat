@@ -439,6 +439,21 @@ Why: only one process can stream from `/dev/video0`, so `mpv` and `mtgcat` can't
 - **mpv flags that work** (tested 0.41): `mpv --profile=low-latency --demuxer-lavf-format=mpjpeg --vo=kitty --vo-kitty-use-shm=yes http://127.0.0.1:8090/`. mpv also autodetects the stream without `--demuxer-lavf-format=mpjpeg`, but the flag skips probing. mpv warns that mpjpeg has no timestamps; harmless with `low-latency` (untimed).
 - **Tests:** overlay colours/scaling/title box/clipping, part framing, headers, routing, a loopback server with two simultaneous viewers plus snapshot and 404, viewer count returning to zero, slow viewers get the newest frame, box downscale, render dimensions.
 
+### 15.6c Focus control (`--focus`, `--exposure`, `mtgcat camera`)
+
+Findings on the C920 (live, card flat at about 28 cm):
+- Starting a stream (ffmpeg, mpv, mtgcat) leaves `focus_automatic_continuous` at 0 and the lens at `focus_absolute` 0 (far). A "before" frame from plain ffmpeg is therefore a fixed far focus. Turning continuous AF on afterwards (`--focus auto`) did not help either: title sharpness stayed 2 to 12 for 25 s.
+- Sharpness of the title strip against `focus_absolute` (one sweep): 0:6.7 15:22 20:42 25:151 30:241 35:194 50:9 then about 3 up to 250. The peak is about 10 units wide, at 30 for this distance, and every sweep found 30.
+- The camera also forgets autofocus when the next stream starts, so mtgcat reads the controls before it opens the stream and restores those values at exit (also on SIGINT, SIGTERM, a second Ctrl-C and error exits).
+
+Design:
+- `src/capture/controls.rs`: V4L2 controls through the `v4l` crate (query, get, set; snap to range and step), `mtgcat camera` listing, remembered values, restore.
+- `src/focus.rs`: `Sweeper`, a pure state machine fed (time, sharpness) that returns focus values to set: coarse pass from the near end with settle time and median-of-3 per position, early stop after a peak, fine pass of plus or minus 10 in single steps, move to the winner and measure it as the reference, then monitor. A new card session verifies the current position (keeps it if at least 60% of the reference), else searches. Sustained sharpness below 50% of the reference (8 readings) searches again. Fully tested with fake sharpness curves, lens lag, flat scenes, restarts and blips (13 tests).
+- Pipeline glue: sharpness is `quality::measure` of the title strip. While searching, the region is frozen at the card outline known when the search began (or the middle of the frame if no card was seen), because the card drops out of detection at blurry lens positions; a card appearing during a middle-of-frame search restarts it. Reading is skipped while searching.
+- Why `sweep` is the default: on this camera continuous AF did not find the card and the sweep did, in about 10 s, at no cost once locked. `--focus auto` is the escape hatch for other cameras. If the camera has no manual focus the option is ignored with a message.
+- `--exposure N` is optional and untouched by default (exposure 333 x 100 us with dynamic frame rate on was fine here).
+- Also changed: when the vision model is asked about a frame, a mirrored or turned orientation is used only if tesseract clearly prefers it (score at least 0.8 and 0.15 above upright); junk reads of stylised titles used to send the model a mirrored strip, which answered NONE.
+
 ### 15.7 Known limitations (v0.0.1)
 
 - tesseract needs a reasonably sharp title (about 25 px or taller). With this camera, hold the card closer, so it fills more of the frame, and let focus settle, or run the vision server.
@@ -447,7 +462,8 @@ Why: only one process can stream from `/dev/video0`, so `mpv` and `mtgcat` can't
 - The vision model can still invent a name when the crop is wrong. The confidence rule and the 3-vote rule are the guard. `--confirm` is there for catalog-grade accuracy.
 - Card detection is tuned on one scene and synthetic data. A busy background or a hand covering a corner can produce a wrong quad, which then just reads nothing.
 - The preview is MJPEG only (no audio, no authentication); on a slow link lower `--preview-fps` / `--preview-width`.
-- No camera controls (focus, exposure) are set; the camera runs with its own defaults.
+- Focus: a search takes about 10 s and needs a card in view; the lens positions are only valid for this camera's 0-250 range. A card moved to a different distance after locking triggers a new search only once sharpness collapses.
+- Old-frame cards (thick coloured border such as Ice Age era) can make the detector lock onto the art or text box instead of the card edge (the outer edge is low contrast against a brown desk). Then the title strip is wrong and nothing is read, even with perfect focus. A clean card crop reads fine with the vision model. Not fixed yet.
 
 ### 15.8 v0.0.2 seams kept
 

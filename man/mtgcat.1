@@ -39,6 +39,12 @@ NDJSON output; events "card" and "corrected".
 .B \-o, \-\-output \fIFILE\fR
 Also append output lines to FILE.
 .TP
+.B \-\-focus auto|sweep|\fIN\fR
+Camera focus (default sweep). \fBauto\fR keeps the camera's continuous autofocus. A number turns autofocus off and sets focus_absolute. \fBsweep\fR turns autofocus off and searches for the lens position where the card's title strip is sharpest, again for each new card session if the old position is no longer sharp. Changed controls are restored on exit.
+.TP
+.B \-\-exposure auto|\fIN\fR
+Exposure: automatic (default, untouched) or manual exposure_time_absolute N (units of 100 microseconds, which also turns off dynamic frame rate). Restored on exit.
+.TP
 .B \-\-preview [\fIADDR\fR]
 Serve an MJPEG preview of the camera (multipart/x-mixed-replace over HTTP) at ADDR (default 127.0.0.1:8090) so mpv, VLC, ffplay or a browser can watch while mtgcat owns the camera. See PREVIEW.
 .TP
@@ -62,6 +68,9 @@ Default auto: tesseract, plus the vision model at \fB\-\-endpoint\fR if reachabl
 .TP
 .B \-\-min\-score, \-\-min\-margin, \-\-min\-ocr\-conf, \-\-min\-sharpness, \-\-vlm\-min\-sharpness, \-\-max\-glare, \-\-votes, \-\-correction\-margin, \-\-absent, \-\-swap\-bits, \-\-read\-interval
 Thresholds; see \fBmtgcat \-\-help\fR for defaults.
+.SH CAMERA SUBCOMMAND
+.B mtgcat camera [\-d \fIDEV\fR] [\-\-focus auto|N] [\-\-exposure auto|N]
+without options lists all V4L2 controls with range, default and current value (a replacement for v4l2\-ctl \-l). With options it sets them and leaves them set.
 .SH PREVIEW
 Only one process can stream from a camera, so mpv and mtgcat cannot both open /dev/video0 (mtgcat reports the camera as busy and exit status 4). Run mtgcat with \fB\-\-preview\fR and watch its stream instead:
 .PP

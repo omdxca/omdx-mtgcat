@@ -42,6 +42,23 @@ Outline colours: grey = no card (text only), orange = card found but the picture
 
 Options: `--preview [ADDR]` (use `0.0.0.0:8090` to share on the LAN; there is no password, so mtgcat warns), `--preview-fps N` (default 10), `--preview-width PX` (default 960). With nobody connected the preview costs nothing; with a viewer it uses roughly 20% of one core in its own thread, and a slow viewer only drops its own frames.
 
+## Focus (the C920 starts out blurry for close cards)
+
+On this camera, starting a video stream leaves autofocus off and the lens at its far end (`focus_absolute` 0), and even with continuous autofocus switched on it never settled on a card lying 25-30 cm away: title sharpness stayed around 2-12, below the 20 gate, so nothing was read. mtgcat therefore sets the focus itself, straight through V4L2 (no `v4l2-ctl` needed):
+
+```sh
+mtgcat                      # --focus sweep (default): autofocus off, search for the sharpest lens position
+mtgcat --focus auto         # leave the camera's continuous autofocus on
+mtgcat --focus 30           # autofocus off, focus_absolute 30 (range 0-250, steps of 5)
+mtgcat --exposure 300       # optional: manual exposure (units of 100 us); default: automatic
+mtgcat camera               # list every camera control with range and current value
+mtgcat camera --focus 30    # set and leave (also --focus auto, --exposure auto|N)
+```
+
+`sweep` steps the lens from the near end (250) down in steps of 25, waits 0.45 s after each move, takes 3 sharpness readings of the card's title strip and keeps the median, stops early once sharpness has fallen away after a peak, refines in single steps around the peak, moves there and locks. About 10 s. It searches again when a new card session starts and the locked position is no longer sharp (a new card at the same distance keeps the lock, no search), or when sharpness collapses for a while. No reading is attempted during a search. The preview overlay shows the focus position, whether it is searching or locked, and the current sharpness.
+
+On exit (also Ctrl-C and SIGTERM) mtgcat puts focus and exposure back to what they were before it opened the camera. The camera itself resets autofocus when the next program starts a stream, so other programs still start unfocused; `mtgcat camera --focus 30` is a quick way to fix the focus for a session.
+
 ## How it decides
 
 1. Find the card in the frame. Two methods run: closed contours, and Hough lines that form a card-shaped
