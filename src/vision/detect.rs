@@ -36,6 +36,12 @@ pub struct DetectConfig {
     /// Keep tracking the previous outline while its edge and structure scores stay above these.
     pub track_min_edge: f32,
     pub track_min_struct: f32,
+    /// Minimum total score for any outline to count as a card (rejects busy scenes with no card).
+    pub min_total: f32,
+    /// Below `sure_total`, an outline also needs this structure score (art/text box
+    /// lines where a card has them): weak outlines in busy scenes lack them.
+    pub min_struct: f32,
+    pub sure_total: f32,
     pub min_area_frac: f32,
     pub aspect_tol: f32,
     /// Weight of the inner-structure score (art box / text box where expected).
@@ -48,7 +54,7 @@ pub struct DetectConfig {
 
 impl Default for DetectConfig {
     fn default() -> Self {
-        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, track_min_edge: 0.35, track_min_struct: 0.35, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0 }
+        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, track_min_edge: 0.35, track_min_struct: 0.35, min_total: 0.8, min_struct: 0.4, sure_total: 0.9, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0 }
     }
 }
 
@@ -586,7 +592,7 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
         if is_convex(&q) && (quad_aspect(&q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol {
             let e = quad_score(&support_map, &q);
             let st = LAYOUTS.iter().map(|l| structure_support(&support_map, &q, l)).fold(0.0, f32::max);
-            if e >= cfg.track_min_edge && st >= cfg.track_min_struct {
+            if e >= cfg.track_min_edge && st >= cfg.track_min_struct && e + cfg.struct_weight * st >= cfg.min_total {
                 let quad = q.map(|(x, y)| (x / scale, y / scale));
                 return Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: poly_area(&q) / frame_area });
             }
@@ -682,7 +688,7 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
             eprintln!("cand {:?} area {:.3} total {:.3} edge {:.3} struct {:.3}", c.0.map(|p| ((p.0 / scale) as i32, (p.1 / scale) as i32)), c.1, c.2, c.3, c.4);
         }
     }
-    let scored: Vec<(Quad, f32, f32)> = scored.into_iter().filter(|c| c.3 >= 0.3).map(|c| (c.0, c.1, c.2)).collect();
+    let scored: Vec<(Quad, f32, f32)> = scored.into_iter().filter(|c| c.3 >= 0.3 && c.2 >= cfg.min_total && (c.4 >= cfg.min_struct || c.2 >= cfg.sure_total)).map(|c| (c.0, c.1, c.2)).collect();
     let (q, area, _) = scored.into_iter().next()?;
     let quad = q.map(|(x, y)| (x / scale, y / scale));
     Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: area })

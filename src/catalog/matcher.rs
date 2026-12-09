@@ -91,6 +91,9 @@ fn ocr_distance(a: &str, b: &str) -> f32 {
     })
 }
 
+/// How many of the best plain matches get the OCR-aware rescoring.
+const OCR_RESCORE: usize = 500;
+
 fn ocr_similarity(a: &str, b: &str) -> f32 {
     let m = a.chars().count().max(b.chars().count());
     if m == 0 {
@@ -103,10 +106,10 @@ fn ocr_similarity(a: &str, b: &str) -> f32 {
 /// carry extra trailing *words* (mana symbols read as letters, a stray type
 /// line fragment) by comparing each shorter word-prefix of the query, with a
 /// penalty per dropped word.
-fn score(query: &str, key: &str, prefix_rule: bool) -> f32 {
-    // OCR text (prefix_rule) gets the confusion-aware distance; a vision model's
-    // answer is held to plain edits.
-    let similarity = if prefix_rule { ocr_similarity } else { similarity };
+fn score(query: &str, key: &str, prefix_rule: bool, ocr: bool) -> f32 {
+    // OCR text gets the confusion-aware distance (second pass, best candidates
+    // only: it is slower); a vision model's answer is held to plain edits.
+    let similarity = if ocr { ocr_similarity } else { similarity };
     let mut full = similarity(query, key);
     // OCR often drops or adds a space ("SolRing"): compare without spaces too.
     if query.matches(' ').count() != key.matches(' ').count() {
@@ -153,10 +156,10 @@ fn match_impl(catalog: &Catalog, raw: &str, prefix_rule: bool) -> MatchResult {
         return res;
     }
     let ql = query.chars().count() as f32;
-    // (score, alias index)
-    let mut best: Option<(f32, usize)> = None;
-    // best per *other* card is tracked as top-2 distinct cards
-    let mut second: Option<(f32, usize)> = None;
+    // Plain edit distance for every name, then the OCR-aware distance for the
+    // best few hundred (it can only raise a score, by at most half the plain
+    // distance, so the best and runner-up come from near the top).
+    let mut scored: Vec<(f32, usize)> = Vec::new();
     for (i, a) in catalog.aliases.iter().enumerate() {
         let kl = a.key.len() as f32;
         // Length prefilter: similarity can't exceed min/max length ratio,
@@ -167,7 +170,20 @@ fn match_impl(catalog: &Catalog, raw: &str, prefix_rule: bool) -> MatchResult {
         if kl < ql * 0.4 {
             continue;
         }
-        let s = score(&query, &a.key, prefix_rule);
+        scored.push((score(&query, &a.key, prefix_rule, false), i));
+    }
+    if prefix_rule && !scored.is_empty() {
+        let k = OCR_RESCORE.min(scored.len());
+        scored.select_nth_unstable_by(k - 1, |a, b| b.0.partial_cmp(&a.0).unwrap());
+        for e in scored[..k].iter_mut() {
+            e.0 = e.0.max(score(&query, &catalog.aliases[e.1].key, true, true));
+        }
+    }
+    // (score, alias index); best per *other* card is tracked as top-2 distinct cards
+    let mut best: Option<(f32, usize)> = None;
+    let mut second: Option<(f32, usize)> = None;
+    for &(s, i) in &scored {
+        let a = &catalog.aliases[i];
         match best {
             Some((bs, bi)) if s <= bs => {
                 if catalog.aliases[bi].card != a.card && second.map_or(true, |(ss, _)| s > ss) {

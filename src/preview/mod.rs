@@ -46,6 +46,8 @@ struct RawSlot {
     seq: u64,
     frame: Option<(RawKind, Vec<u8>)>,
     last_push: Option<Instant>,
+    /// Last camera JPEG as captured (no overlay), for /raw.jpg.
+    last_mjpg: Option<Arc<Vec<u8>>>,
 }
 
 struct OutSlot {
@@ -71,7 +73,7 @@ impl Hub {
             cfg,
             clients: AtomicUsize::new(0),
             connections: AtomicUsize::new(0),
-            raw: Mutex::new(RawSlot { seq: 0, frame: None, last_push: None }),
+            raw: Mutex::new(RawSlot { seq: 0, frame: None, last_push: None, last_mjpg: None }),
             overlay: Mutex::new(Overlay::default()),
             out: Mutex::new(OutSlot { seq: 0, jpeg: None }),
             out_cv: Condvar::new(),
@@ -138,7 +140,15 @@ impl Hub {
             return None;
         }
         let seq = r.seq;
-        r.frame.take().map(|(k, d)| (seq, k, d))
+        let f = r.frame.take();
+        if let Some((RawKind::Mjpg, d)) = &f {
+            r.last_mjpg = Some(Arc::new(d.clone()));
+        }
+        f.map(|(k, d)| (seq, k, d))
+    }
+
+    fn last_mjpg(&self) -> Option<Arc<Vec<u8>>> {
+        self.raw.lock().unwrap().last_mjpg.clone()
     }
 }
 
@@ -269,6 +279,8 @@ pub fn stream_header() -> String {
 pub enum Route {
     Stream,
     Snapshot,
+    /// The camera frame as captured, full size, no overlay (MJPG only).
+    Raw,
     Page,
     NotFound,
     BadMethod,
@@ -286,6 +298,7 @@ pub fn route(head: &str) -> Route {
     match path {
         "/" | "/stream.mjpg" | "/stream" | "/video" => Route::Stream,
         "/snapshot.jpg" | "/snapshot" => Route::Snapshot,
+        "/raw.jpg" | "/raw" => Route::Raw,
         "/view" => Route::Page,
         _ => Route::NotFound,
     }
@@ -327,7 +340,17 @@ fn handle(mut s: TcpStream, hub: &Hub) -> std::io::Result<()> {
     let Some(head) = read_head(&mut s) else { return Ok(()) };
     match route(&head) {
         Route::BadMethod => respond(&mut s, "405 Method Not Allowed", "text/plain", b"GET only\n"),
-        Route::NotFound => respond(&mut s, "404 Not Found", "text/plain", b"try / (MJPEG stream), /snapshot.jpg or /view\n"),
+        Route::NotFound => respond(&mut s, "404 Not Found", "text/plain", b"try / (MJPEG stream), /snapshot.jpg, /raw.jpg or /view\n"),
+        Route::Raw => {
+            let _g = ClientGuard::new(hub);
+            // Wait for a frame encoded after this request, so the raw copy is fresh.
+            let seen = hub.out.lock().unwrap().seq;
+            let fresh = hub.wait_frame(seen, Duration::from_secs(5)).is_some();
+            match hub.last_mjpg() {
+                Some(j) if fresh => respond(&mut s, "200 OK", "image/jpeg", &j),
+                _ => respond(&mut s, "503 Service Unavailable", "text/plain", b"no raw frame (the camera must deliver MJPG)\n"),
+            }
+        }
         Route::Page => respond(
             &mut s,
             "200 OK",
@@ -428,6 +451,7 @@ mod tests {
         assert_eq!(route("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), Route::Stream);
         assert_eq!(route("GET /stream.mjpg HTTP/1.0\r\n\r\n"), Route::Stream);
         assert_eq!(route("GET /snapshot.jpg?x=1 HTTP/1.1\r\n\r\n"), Route::Snapshot);
+        assert_eq!(route("GET /raw.jpg HTTP/1.1\r\n\r\n"), Route::Raw);
         assert_eq!(route("GET /view HTTP/1.1\r\n\r\n"), Route::Page);
         assert_eq!(route("GET /nope HTTP/1.1\r\n\r\n"), Route::NotFound);
         assert_eq!(route("POST / HTTP/1.1\r\n\r\n"), Route::BadMethod);
