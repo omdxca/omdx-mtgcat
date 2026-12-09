@@ -61,12 +61,15 @@ pub struct TitleCrop {
     pub psm: u32,
 }
 
-pub const TITLE_CROPS: [TitleCrop; 3] = [
+pub const TITLE_CROPS: [TitleCrop; 4] = [
     TitleCrop { rect: TITLE_BOX, scale: 2, psm: 7 },
     TitleCrop { rect: TITLE_BOX_INNER, scale: 2, psm: 7 },
     // Whole top band as a block: tesseract finds the title line itself, which
     // works when the quad is a little off; each line is matched separately.
     TitleCrop { rect: (0.0, 0.0, 0.88, 0.2), scale: 1, psm: 6 },
+    // The outer strip a little lower: the outline ran a few pixels past the
+    // card's top edge (snapped onto something touching it).
+    TitleCrop { rect: (0.068, 0.062, 0.84, 0.128), scale: 2, psm: 7 },
 ];
 /// Art box, used for the swap hash (and later for v0.0.2 art matching).
 pub const ART_BOX: (f32, f32, f32, f32) = (0.10, 0.13, 0.90, 0.53);

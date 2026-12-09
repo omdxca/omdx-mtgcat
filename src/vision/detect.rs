@@ -1,9 +1,21 @@
-//! Find a card-shaped quadrilateral in a frame.
+//! Find the card's OUTER edge in a frame.
 //!
-//! Downscale, blur, Canny, dilate, contours; keep convex quads whose side ratio
-//! is close to a card (88/63 = 1.397) and that cover enough of the frame.
-//! Either the black outer border or the inner frame edge may be found; both
-//! have nearly the same aspect ratio, and the title crop tolerates either.
+//! 1. Candidates: downscale, blur, Canny; quads from contours and from pairs of
+//!    Hough lines. Besides card-shaped quads (88:63) this keeps quads shaped
+//!    like a card's inner boxes: the art box, the text box and (old frame) the
+//!    art-to-text frame. On real cards those inner boxes often have much
+//!    stronger edges than the outer border (black or coloured border on a dark
+//!    or brown table).
+//! 2. Hypotheses: every inner-box candidate is extrapolated outward to the
+//!    card outline it implies, using the proportions of the old (1993-2003)
+//!    and modern frames (`LAYOUTS`), both ways up.
+//! 3. Scoring: edge support along the outline (minus support on its
+//!    extensions past the corners), plus "structure": edge support where that
+//!    outline says the art box and text box should be. A real card has both;
+//!    an inner box has no art box inside it at the right place, and a random
+//!    rectangle in the room (a bottle label, a door) has neither. Small
+//!    preferences for larger quads and for the previous frame's quad
+//!    (stability) break ties.
 
 use super::Quad;
 use image::{imageops, GrayImage, RgbImage};
@@ -15,14 +27,141 @@ use imageproc::point::Point;
 #[derive(Debug, Clone, Copy)]
 pub struct DetectConfig {
     pub work_width: u32,
+    /// How many distinct outlines (best edge score first) get the full score.
+    pub pool: usize,
+    /// How many of the best outlines are snapped onto nearby edges and scored again.
+    pub refine: usize,
+    /// Penalty per unit of log side-length mismatch (keystone).
+    pub skew_weight: f32,
     pub min_area_frac: f32,
     pub aspect_tol: f32,
+    /// Weight of the inner-structure score (art box / text box where expected).
+    pub struct_weight: f32,
+    /// Weight of sqrt(area fraction).
+    pub area_weight: f32,
+    /// Low Canny threshold for the support/line edge map (high = 3x).
+    pub canny_lo: f32,
 }
 
 impl Default for DetectConfig {
     fn default() -> Self {
-        DetectConfig { work_width: 640, min_area_frac: 0.03, aspect_tol: 0.10 }
+        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0 }
     }
+}
+
+/// Inner boxes of a card frame, as fractions of the outer card (x0, y0, x1, y1).
+#[derive(Debug, Clone, Copy)]
+pub struct Layout {
+    #[allow(dead_code)] // label, handy when debugging
+    pub name: &'static str,
+    pub art: (f32, f32, f32, f32),
+    pub text: (f32, f32, f32, f32),
+    /// The art-to-text frame is one rectangle (old frame only).
+    pub inner_frame: bool,
+}
+
+/// Measured on Essence Filter (Ice Age era) and Strix Serenade (2024).
+pub const LAYOUTS: [Layout; 2] = [
+    Layout { name: "old", art: (0.110, 0.075, 0.880, 0.524), text: (0.110, 0.580, 0.887, 0.896), inner_frame: true },
+    Layout { name: "modern", art: (0.080, 0.110, 0.922, 0.559), text: (0.080, 0.625, 0.922, 0.925), inner_frame: false },
+];
+
+/// A box inside the card that the detector may find instead of the outline.
+#[derive(Debug, Clone, Copy)]
+struct Role {
+    rect: (f32, f32, f32, f32),
+    /// long / short side ratio of the box on a real card
+    ratio: f32,
+    /// the box is wider than tall on an upright card
+    landscape: bool,
+}
+
+fn role_of(rect: (f32, f32, f32, f32)) -> Role {
+    let w = (rect.2 - rect.0) * 63.0;
+    let h = (rect.3 - rect.1) * 88.0;
+    Role { rect, ratio: w.max(h) / w.min(h), landscape: w > h }
+}
+
+fn roles() -> Vec<Role> {
+    let mut v = vec![role_of((0.0, 0.0, 1.0, 1.0))];
+    for l in LAYOUTS {
+        v.push(role_of(l.art));
+        v.push(role_of(l.text));
+        if l.inner_frame {
+            v.push(role_of((l.art.0, l.art.1, l.art.2.max(l.text.2), l.text.3)));
+        }
+    }
+    v
+}
+
+/// Long/short side ratio of a quad.
+fn quad_ratio(q: &Quad) -> f32 {
+    let a = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2.0;
+    let b = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2.0;
+    if a.min(b) <= 0.0 {
+        return 0.0;
+    }
+    a.max(b) / a.min(b)
+}
+
+/// Point at card fractions (u, v) of quad q (TL, TR, BR, BL), bilinear; u, v may lie outside 0..1.
+pub fn card_point(q: &Quad, u: f32, v: f32) -> (f32, f32) {
+    let top = (q[0].0 + (q[1].0 - q[0].0) * u, q[0].1 + (q[1].1 - q[0].1) * u);
+    let bot = (q[3].0 + (q[2].0 - q[3].0) * u, q[3].1 + (q[2].1 - q[3].1) * u);
+    (top.0 + (bot.0 - top.0) * v, top.1 + (bot.1 - top.1) * v)
+}
+
+/// Card outlines implied by candidate `q` if it is the box `role` of a card,
+/// for each way the card can be oriented around that box.
+fn extrapolate(q: &Quad, role: &Role) -> Vec<Quad> {
+    let base = order_portrait(*q); // long side vertical
+    let mut out = Vec::new();
+    for k in 0..4 {
+        let p: Quad = [base[k], base[(k + 1) % 4], base[(k + 2) % 4], base[(k + 3) % 4]];
+        // In p, p0->p1 runs along the card's x axis.
+        let x_long = dist(p[0], p[1]) > dist(p[0], p[3]);
+        if x_long != role.landscape {
+            continue;
+        }
+        let (x0, y0, x1, y1) = role.rect;
+        let u = |cx: f32| (cx - x0) / (x1 - x0);
+        let v = |cy: f32| (cy - y0) / (y1 - y0);
+        let o = [card_point(&p, u(0.0), v(0.0)), card_point(&p, u(1.0), v(0.0)), card_point(&p, u(1.0), v(1.0)), card_point(&p, u(0.0), v(1.0))];
+        out.push(order_portrait(o));
+    }
+    out
+}
+
+/// Edge support where `layout` puts the art and text boxes inside outline `q`
+/// (either way up), each line searched over small offsets.
+fn structure_support(map: &GrayImage, q: &Quad, layout: &Layout) -> f32 {
+    let mut best = 0f32;
+    for flip in [false, true] {
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for r in [layout.art, layout.text] {
+            let (x0, y0, x1, y1) = if flip { (1.0 - r.2, 1.0 - r.3, 1.0 - r.0, 1.0 - r.1) } else { r };
+            // horizontal lines (y fixed), vertical lines (x fixed)
+            // A structural line is a straight edge with little edge around it;
+            // text and texture light up the parallels too, so they are subtracted.
+            for y in [y0, y1] {
+                let seg = |d: f32| segment_support(map, card_point(q, x0 + 0.03, y + d), card_point(q, x1 - 0.03, y + d));
+                let on = [-0.012, -0.006, 0.0, 0.006, 0.012].iter().map(|&d| seg(d)).fold(0.0, f32::max);
+                let off = [-0.05, -0.03, 0.03, 0.05].iter().map(|&d| seg(d)).sum::<f32>() / 4.0;
+                sum += on - 0.7 * off;
+                n += 1.0;
+            }
+            for x in [x0, x1] {
+                let seg = |d: f32| segment_support(map, card_point(q, x + d, y0 + 0.03), card_point(q, x + d, y1 - 0.03));
+                let on = [-0.015, -0.0075, 0.0, 0.0075, 0.015].iter().map(|&d| seg(d)).fold(0.0, f32::max);
+                let off = [-0.06, -0.035, 0.035, 0.06].iter().map(|&d| seg(d)).sum::<f32>() / 4.0;
+                sum += on - 0.7 * off;
+                n += 1.0;
+            }
+        }
+        best = best.max(sum / n);
+    }
+    best
 }
 
 pub const CARD_ASPECT: f32 = 88.0 / 63.0;
@@ -102,7 +241,7 @@ fn candidates_from_edges(edges: &GrayImage, cfg: &DetectConfig, out: &mut Vec<(Q
             continue;
         }
         let harea = contour_area(&hull).abs() as f32;
-        if harea < cfg.min_area_frac * frame_area || harea > 0.95 * frame_area {
+        if harea < 0.25 * cfg.min_area_frac * frame_area || harea > 0.95 * frame_area {
             continue;
         }
         let peri: f64 = hull
@@ -127,12 +266,41 @@ fn candidates_from_edges(edges: &GrayImage, cfg: &DetectConfig, out: &mut Vec<(Q
         };
         if let Some(p) = pts4 {
             let q = order_portrait(p);
-            let ar = quad_aspect(&q);
-            if (ar / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol {
+            if ratio_matches(&q, cfg) {
                 out.push((q, poly_area(&q) / frame_area));
             }
         }
     }
+}
+
+/// Convex with all turns the same way and no very sharp corner.
+fn is_convex(q: &Quad) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (a, b, c) = (q[i], q[(i + 1) % 4], q[(i + 2) % 4]);
+        let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+        let cross = u.0 * v.1 - u.1 * v.0;
+        let cos = (u.0 * v.0 + u.1 * v.1) / ((u.0.hypot(u.1) * v.0.hypot(v.1)).max(1e-6));
+        // corner angle = 180 - turn; reject corners sharper than ~55 or flatter than ~125 degrees
+        if cos.abs() > 0.34 {
+            return false;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    // opposite sides of a (mildly tilted) card are about the same length
+    let r1 = dist(q[0], q[1]) / dist(q[3], q[2]).max(1e-3);
+    let r2 = dist(q[0], q[3]) / dist(q[1], q[2]).max(1e-3);
+    (0.75..1.33).contains(&r1) && (0.75..1.33).contains(&r2)
+}
+
+/// The quad's side ratio matches a card or one of its inner boxes.
+fn ratio_matches(q: &Quad, cfg: &DetectConfig) -> bool {
+    let r = quad_ratio(q);
+    roles().iter().any(|role| (r / role.ratio - 1.0).abs() <= cfg.aspect_tol)
 }
 
 /// Fraction of points on segment p-q that lie on an edge (0 if mostly off-frame).
@@ -163,19 +331,88 @@ fn segment_support(map: &GrayImage, p: (f32, f32), q: (f32, f32)) -> f32 {
 /// stops at the corner; a background line keeps going). The weakest side
 /// counts only if positive, so a card with one hidden side still scores, but
 /// below an equally good fully visible one.
-pub fn quad_score(map: &GrayImage, q: &Quad) -> f32 {
-    let mut sides: Vec<f32> = (0..4)
-        .map(|i| {
+fn line_inter(l1: ((f32, f32), (f32, f32)), l2: ((f32, f32), (f32, f32))) -> Option<(f32, f32)> {
+    let ((x1, y1), (x2, y2)) = l1;
+    let ((x3, y3), (x4, y4)) = l2;
+    let den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+    if den.abs() < 1e-6 {
+        return None;
+    }
+    let t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den;
+    Some((x1 + t * (x2 - x1), y1 + t * (y2 - y1)))
+}
+
+/// Move each side (each end independently, a few pixels along its normal) onto
+/// the strongest nearby edge, then rebuild the corners from the moved sides.
+fn refine(map: &GrayImage, q: &Quad) -> Quad {
+    const R: i32 = 5;
+    let mut q = *q;
+    for _ in 0..2 {
+        let mut lines = [((0.0, 0.0), (0.0, 0.0)); 4];
+        for i in 0..4 {
             let (a, b) = (q[i], q[(i + 1) % 4]);
+            let len = dist(a, b).max(1.0);
+            let n = (-(b.1 - a.1) / len, (b.0 - a.0) / len);
+            let mut best = (f32::MIN, a, b);
+            for oa in -R..=R {
+                for ob in -R..=R {
+                    let pa = (a.0 + n.0 * oa as f32, a.1 + n.1 * oa as f32);
+                    let pb = (b.0 + n.0 * ob as f32, b.1 + n.1 * ob as f32);
+                    let lerp = |t: f32| (pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t);
+                    let s = segment_support(map, lerp(0.1), lerp(0.9)) - 0.003 * (oa.abs() + ob.abs()) as f32;
+                    if s > best.0 {
+                        best = (s, pa, pb);
+                    }
+                }
+            }
+            lines[i] = (best.1, best.2);
+        }
+        let old = q;
+        for i in 0..4 {
+            q[i] = line_inter(lines[(i + 3) % 4], lines[i]).unwrap_or(old[i]);
+        }
+    }
+    q
+}
+
+pub fn quad_score(map: &GrayImage, q: &Quad) -> f32 {
+    let short = dist(q[0], q[1]).min(dist(q[0], q[3]));
+    let (w, h) = (map.width() as f32, map.height() as f32);
+    let outside = |p: (f32, f32)| p.0 < 1.0 || p.1 < 1.0 || p.0 > w - 2.0 || p.1 > h - 2.0;
+    let mut sides: Vec<f32> = (0..4)
+        .filter_map(|i| {
+            let (a, b) = (q[i], q[(i + 1) % 4]);
+            // a side cut off by the frame edge says nothing either way
+            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            if outside(mid) && (outside(a) || outside(b)) {
+                return None;
+            }
             let d = (b.0 - a.0, b.1 - a.1);
             let e = 0.15;
             let before = segment_support(map, (a.0 - d.0 * e, a.1 - d.1 * e), (a.0 - d.0 * 0.03, a.1 - d.1 * 0.03));
             let after = segment_support(map, (b.0 + d.0 * 0.03, b.1 + d.1 * 0.03), (b.0 + d.0 * e, b.1 + d.1 * e));
-            segment_support(map, a, b) - 0.6 * (before + after) / 2.0
+            // parallels just inside and outside: a real outline is a lone line
+            let len = d.0.hypot(d.1).max(1.0);
+            let (nx, ny) = (-d.1 / len, d.0 / len);
+            let off: f32 = [-0.08f32, -0.045, 0.045, 0.08]
+                .iter()
+                .map(|&k| {
+                    let o = k * short;
+                    segment_support(map, (a.0 + nx * o + d.0 * 0.1, a.1 + ny * o + d.1 * 0.1), (b.0 + nx * o - d.0 * 0.1, b.1 + ny * o - d.1 * 0.1))
+                })
+                .sum::<f32>()
+                / 4.0;
+            Some(segment_support(map, a, b) - 0.6 * (before + after) / 2.0 - 0.5 * off)
         })
         .collect();
+    if sides.len() < 3 {
+        return 0.0;
+    }
     sides.sort_by(|a, b| b.partial_cmp(a).unwrap());
-    (sides[0] + sides[1] + sides[2] + sides[3].max(0.0)) / 4.0
+    let n = sides.len();
+    let s = (sides[..n - 1].iter().sum::<f32>() + sides[n - 1].max(0.0)) / n as f32;
+    // one side unseen: slightly less sure than a full outline
+    if n == 3 { s * 0.92 } else { s }
 }
 
 /// Line-based finder: Hough lines in two roughly perpendicular families; every
@@ -249,10 +486,10 @@ fn candidates_from_lines(edges: &GrayImage, support_map: &GrayImage, cfg: &Detec
                     }
                     let q = order_portrait([pts[0], pts[1], pts[2], pts[3]]);
                     let area = poly_area(&q) / frame_area;
-                    if area < cfg.min_area_frac || area > 0.9 {
+                    if area < 0.25 * cfg.min_area_frac || area > 0.9 {
                         continue;
                     }
-                    if (quad_aspect(&q) / CARD_ASPECT - 1.0).abs() > cfg.aspect_tol {
+                    if !ratio_matches(&q, cfg) {
                         continue;
                     }
                     let s: Vec<f32> = (0..4).map(|e| support(q[e], q[(e + 1) % 4])).collect();
@@ -326,28 +563,110 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
         }
         candidates_from_edges(&edges, cfg, &mut cands);
     }
-    let raw = imageproc::edges::canny(&blurred, 30.0, 90.0);
+    // Edges for support and lines: luminance plus two colour-opponent channels,
+    // so a dark green border on brown cardboard (same brightness, different
+    // colour) still has an edge.
+    let mut rg = GrayImage::new(small.width(), small.height());
+    let mut by = GrayImage::new(small.width(), small.height());
+    for (x, y, p) in small.enumerate_pixels() {
+        let (r, g, b) = (p.0[0] as i32, p.0[1] as i32, p.0[2] as i32);
+        rg.put_pixel(x, y, image::Luma([(128 + (r - g)).clamp(0, 255) as u8]));
+        by.put_pixel(x, y, image::Luma([(128 + (b - (r + g) / 2)).clamp(0, 255) as u8]));
+    }
+    let mut raw = imageproc::edges::canny(&blurred, cfg.canny_lo, cfg.canny_lo * 3.0);
+    for ch in [rg, by] {
+        let e = imageproc::edges::canny(&imageproc::filter::gaussian_blur_f32(&ch, 1.2), cfg.canny_lo * 0.6, cfg.canny_lo * 1.8);
+        for (a, b) in raw.pixels_mut().zip(e.pixels()) {
+            a.0[0] = a.0[0].max(b.0[0]);
+        }
+    }
     let support_map = imageproc::morphology::dilate(&raw, Norm::LInf, 2);
+    if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
+        let _ = support_map.save(format!("{d}/support.png"));
+    }
     candidates_from_lines(&raw, &support_map, cfg, &mut cands);
-    // Rank by outline quality, with a mild preference for larger quads.
-    // A card held upright is portrait in the frame; the lower half of a card
-    // (type line to bottom) is landscape with nearly the same aspect, so
-    // landscape quads get a small penalty.
+    let frame_area = (small.width() * small.height()) as f32;
+    let (sw, sh) = (small.width() as f32, small.height() as f32);
+    // Expand inner-box candidates to the outlines they imply.
+    let all_roles = roles();
+    let mut hyps: Vec<Quad> = Vec::new();
+    for (q, _) in &cands {
+        let r = quad_ratio(q);
+        for (i, role) in all_roles.iter().enumerate() {
+            if (r / role.ratio - 1.0).abs() > cfg.aspect_tol * 1.2 {
+                continue;
+            }
+            if i == 0 {
+                hyps.push(*q);
+            } else {
+                hyps.extend(extrapolate(q, role));
+            }
+        }
+    }
+    // Plausible outlines only: card-shaped, big enough, mostly in the frame
+    // (a card may run off the bottom or a side a little).
+    hyps.retain(|o| {
+        let a = poly_area(o) / frame_area;
+        is_convex(o)
+            && a >= cfg.min_area_frac
+            && a <= 0.95
+            && (quad_aspect(o) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol
+            && o.iter().all(|p| p.0 > -0.12 * sw && p.0 < 1.12 * sw && p.1 > -0.12 * sh && p.1 < 1.2 * sh)
+    });
+    // Edge score, then de-duplicate near-identical outlines.
+    let t0 = std::time::Instant::now();
+    let mut edge: Vec<(Quad, f32)> = hyps.into_iter().map(|o| (o, quad_score(&support_map, &o))).collect();
+    edge.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    let tol = sw * 0.012;
+    let mut seen = std::collections::HashSet::new();
+    let uniq: Vec<(Quad, f32)> = edge
+        .into_iter()
+        .filter(|(o, _)| seen.insert(o.map(|p| ((p.0 / tol).round() as i32, (p.1 / tol).round() as i32))))
+        .take(cfg.pool)
+        .collect();
+    // A card held upright is portrait in the frame; landscape quads get a small penalty.
     // (q[0]->q[1] is the card's short top edge; vertical in frame = landscape.)
     let landscape = |q: &Quad| (q[1].1 - q[0].1).abs() > (q[1].0 - q[0].0).abs();
-    let mut scored: Vec<(Quad, f32, f32)> = cands
+    let total_of = |q: &Quad, e: f32| -> (f32, f32) {
+        let a = poly_area(q) / frame_area;
+        let st = LAYOUTS.iter().map(|l| structure_support(&support_map, q, l)).fold(0.0, f32::max);
+        let near_prev = prev.map_or(false, |p| (0..4).all(|i| dist((p[i].0 * scale, p[i].1 * scale), q[i]) < sw * 0.035));
+        // keystone: opposite sides of a card facing the camera are nearly equal
+        let skew = (dist(q[0], q[1]) / dist(q[3], q[2]).max(1e-3)).ln().abs() + (dist(q[0], q[3]) / dist(q[1], q[2]).max(1e-3)).ln().abs();
+        let total = e + cfg.struct_weight * st + cfg.area_weight * a.min(1.0).sqrt() - cfg.skew_weight * skew - if landscape(q) { 0.1 } else { 0.0 } + if near_prev { 0.05 } else { 0.0 };
+        (total, st)
+    };
+    let n_uniq = uniq.len();
+    let mut scored: Vec<(Quad, f32, f32, f32, f32)> = uniq
         .into_iter()
-        .map(|(q, a)| {
-            let near_prev = prev.map_or(false, |p| (0..4).all(|i| dist((p[i].0 * scale, p[i].1 * scale), q[i]) < small.width() as f32 * 0.035));
-            (q, a, quad_score(&support_map, &q) + 0.15 * a.sqrt() - if landscape(&q) { 0.1 } else { 0.0 } + if near_prev { 0.05 } else { 0.0 })
+        .map(|(q, e)| {
+            let (total, st) = total_of(&q, e);
+            (q, poly_area(&q) / frame_area, total, e, st)
         })
         .collect();
     scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
+    // Outlines extrapolated from an inner box are a few pixels off; snap the
+    // best few onto the edges nearby and score them again.
+    let refined: Vec<(Quad, f32, f32, f32, f32)> = scored
+        .iter()
+        .take(cfg.refine)
+        .map(|c| refine(&support_map, &c.0))
+        .filter(|q| is_convex(q) && (quad_aspect(q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol)
+        .map(|q| {
+            let e = quad_score(&support_map, &q);
+            let (total, st) = total_of(&q, e);
+            (q, poly_area(&q) / frame_area, total, e, st)
+        })
+        .collect();
+    scored.extend(refined);
+    scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
     if std::env::var("MTGCAT_DEBUG_EDGES").is_ok() {
-        for c in scored.iter().take(5) {
-            eprintln!("cand {:?} area {:.3} score {:.3}", c.0.map(|p| (p.0 as i32, p.1 as i32)), c.1, c.2);
+        eprintln!("scored {} distinct outlines in {:?}", n_uniq, t0.elapsed());
+        for c in scored.iter().take(8) {
+            eprintln!("cand {:?} area {:.3} total {:.3} edge {:.3} struct {:.3}", c.0.map(|p| ((p.0 / scale) as i32, (p.1 / scale) as i32)), c.1, c.2, c.3, c.4);
         }
     }
+    let scored: Vec<(Quad, f32, f32)> = scored.into_iter().filter(|c| c.3 >= 0.3).map(|c| (c.0, c.1, c.2)).collect();
     let (q, area, _) = scored.into_iter().next()?;
     let quad = q.map(|(x, y)| (x / scale, y / scale));
     Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: area })
@@ -387,6 +706,97 @@ mod tests {
     fn empty_frame_has_no_card() {
         let img = RgbImage::from_pixel(640, 480, Rgb([128, 128, 128]));
         assert!(detect(&img, &DetectConfig::default(), None).is_none());
+    }
+
+    fn inside(q: &Quad, x: f32, y: f32) -> bool {
+        // convex, clockwise or counter-clockwise
+        let mut sign = 0.0f32;
+        for i in 0..4 {
+            let (a, b) = (q[i], q[(i + 1) % 4]);
+            let c = (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
+            if c != 0.0 {
+                if sign == 0.0 {
+                    sign = c.signum();
+                } else if c.signum() != sign {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Intersection over union of two quads, clipped to a w x h frame.
+    pub fn iou(a: &Quad, b: &Quad, w: f32, h: f32) -> f32 {
+        let (mut i, mut u) = (0u32, 0u32);
+        let step = (w / 400.0).max(1.0);
+        let mut y = 0.0;
+        while y < h {
+            let mut x = 0.0;
+            while x < w {
+                let (ia, ib) = (inside(a, x, y), inside(b, x, y));
+                i += (ia && ib) as u32;
+                u += (ia || ib) as u32;
+                x += step;
+            }
+            y += step;
+        }
+        if u == 0 {
+            0.0
+        } else {
+            i as f32 / u as f32
+        }
+    }
+
+    #[test]
+    fn iou_basics() {
+        let a: Quad = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let b: Quad = [(50.0, 0.0), (150.0, 0.0), (150.0, 100.0), (50.0, 100.0)];
+        assert!((iou(&a, &a, 200.0, 200.0) - 1.0).abs() < 0.01);
+        assert!((iou(&a, &b, 200.0, 200.0) - 1.0 / 3.0).abs() < 0.03);
+    }
+
+    /// Ground-truth outer corners of real camera frames (tests/detect-regression.tsv).
+    /// The frames are local (samples/ is not in git); missing files are skipped.
+    #[test]
+    fn regression_set_finds_outer_edges() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let tsv = std::fs::read_to_string(format!("{root}/tests/detect-regression.tsv")).unwrap();
+        let (mut run, mut failed) = (0, Vec::new());
+        for line in tsv.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let Ok(img) = image::open(format!("{root}/{}", f[0])) else {
+                eprintln!("skip {} (not present)", f[0]);
+                continue;
+            };
+            let img = img.to_rgb8();
+            let (w, h) = (img.width() as f32, img.height() as f32);
+            run += 1;
+            // cold (no previous quad) and then 3 frames of tracking
+            let mut prev: Option<Quad> = None;
+            for round in 0..4 {
+                let d = detect(&img, &DetectConfig::default(), prev.as_ref());
+                if f[1] == "none" {
+                    if let Some(d) = &d {
+                        failed.push(format!("{} round {round}: found {:?} but there is no card", f[0], d.quad));
+                    }
+                    break;
+                }
+                let gt: Vec<(f32, f32)> = f[1..5].iter().map(|c| {
+                    let (x, y) = c.split_once(',').unwrap();
+                    (x.parse().unwrap(), y.parse().unwrap())
+                }).collect();
+                let gt: Quad = [gt[0], gt[1], gt[2], gt[3]];
+                let score = d.as_ref().map_or(0.0, |d| iou(&d.quad, &gt, w, h));
+                eprintln!("{} round {round}: IoU {score:.3} {:?}", f[0], d.as_ref().map(|d| d.quad.map(|p| (p.0 as i32, p.1 as i32))));
+                if score < 0.85 {
+                    failed.push(format!("{} round {round}: IoU {score:.3}", f[0]));
+                    break;
+                }
+                prev = d.map(|d| d.quad);
+            }
+        }
+        eprintln!("regression frames run: {run}");
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     #[test]

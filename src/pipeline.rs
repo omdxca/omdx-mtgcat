@@ -43,7 +43,7 @@ pub fn is_confident(ocr_conf: f32, m: &matcher::MatchResult, c: &Confidence) -> 
 #[derive(Debug, Clone)]
 pub struct Attempt {
     pub orient: Orient,
-    /// Index into TITLE_CROPS (0 = outer-border strip, 1 = inner-frame strip, 2 = top band).
+    /// Index into TITLE_CROPS (0 = outer-border strip, 1 = inner-frame strip, 2 = top band, 3 = outer strip lower).
     pub crop: usize,
     pub reject: Option<Reject>,
     /// Passed the (looser) gate for the vision model.

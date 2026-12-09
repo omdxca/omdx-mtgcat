@@ -1,0 +1,10 @@
+# Real camera frames (kept locally under samples/, not in git) and the card's OUTER corners
+# in frame pixels: TL TR BR BL (portrait, title at the top). "none" = no card in the frame.
+# A detection passes when its intersection-over-union with this outline (clipped to the frame) is >= 0.85.
+samples/focus-after.jpg	704,144	1355,146	1366,1042	694,1040
+samples/focus-before.jpg	704,144	1355,146	1366,1042	694,1040
+samples/live-card.jpg	981,378	1463,380	1474,1095	978,1095
+samples/live-card-2.jpg	981,378	1463,380	1474,1095	978,1095
+samples/live-card-3.jpg	981,378	1463,380	1474,1095	978,1095
+samples/preview-clean.jpg	312,201	537,200	538,518	309,518
+samples/camera-test.jpg	none
