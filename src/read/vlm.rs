@@ -57,6 +57,6 @@ impl Vlm {
             .body_mut()
             .read_json()?;
         let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").lines().next().unwrap_or("").trim().trim_matches('"').to_string();
-        Ok(RawRead { text, confidence: VLM_CONFIDENCE, reader: "vlm", millis: t0.elapsed().as_millis() })
+        Ok(RawRead { lines: vec![(text.clone(), VLM_CONFIDENCE)], text, confidence: VLM_CONFIDENCE, reader: "vlm", millis: t0.elapsed().as_millis() })
     }
 }

@@ -6,7 +6,10 @@ pub mod vlm;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawRead {
+    /// Best line (filled in by the caller after matching) or the only line.
     pub text: String,
+    /// All text lines with their confidence (one for single-line reads).
+    pub lines: Vec<(String, f32)>,
     /// 0..100. Tesseract mean word confidence; the VLM reports a fixed value.
     pub confidence: f32,
     pub reader: &'static str,

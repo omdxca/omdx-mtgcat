@@ -42,19 +42,33 @@ fn similarity(a: &str, b: &str) -> f32 {
 }
 
 /// Score a query against a key. Besides the whole string, allow the query to
-/// carry extra trailing characters (mana symbols read as letters) by also
-/// comparing its prefix of the key's length, with a small penalty.
+/// carry extra trailing *words* (mana symbols read as letters, a stray type
+/// line fragment) by comparing each shorter word-prefix of the query, with a
+/// penalty per dropped word.
 fn score(query: &str, key: &str) -> f32 {
-    let full = similarity(query, key);
-    let ql = query.chars().count();
-    let kl = key.chars().count();
-    if ql > kl + 1 && kl >= 4 {
-        let prefix: String = query.chars().take(kl).collect();
-        let extra = (ql - kl) as f32 / ql as f32;
-        let p = similarity(&prefix, key) - 0.15 * extra.min(1.0) - 0.02;
-        return full.max(p);
+    let mut full = similarity(query, key);
+    // OCR often drops or adds a space ("SolRing"): compare without spaces too.
+    if query.matches(' ').count() != key.matches(' ').count() {
+        let (q, k): (String, String) = (query.replace(' ', ""), key.replace(' ', ""));
+        full = full.max(similarity(&q, &k) - 0.01);
     }
-    full
+    let kl = key.len();
+    if query.len() <= kl + 1 || kl < 4 {
+        return full;
+    }
+    let mut best = full;
+    let words: Vec<usize> = query.match_indices(' ').map(|(i, _)| i).collect();
+    let total = words.len() + 1;
+    for (k, &end) in words.iter().enumerate() {
+        let dropped = total - (k + 1);
+        let prefix = &query[..end];
+        if (prefix.len() as f32) < kl as f32 * 0.7 || prefix.len() as f32 > kl as f32 * 1.3 {
+            continue;
+        }
+        let p = similarity(prefix, key) - 0.08 * dropped as f32 - 0.02;
+        best = best.max(p);
+    }
+    best
 }
 
 pub fn best_matches(catalog: &Catalog, raw: &str) -> MatchResult {
@@ -114,13 +128,18 @@ pub(crate) mod tests {
         let names = [
             "Lightning Bolt", "Lightning Helix", "Lightning Strike", "Strix Serenade", "Counterspell",
             "Fog", "Llanowar Elves", "Elvish Mystic", "Serra Angel", "Shivan Dragon", "Lim-Dûl's Vault",
-            "Æther Vial", "Urza's Saga", "Black Lotus", "Giant Growth", "Dark Ritual",
+            "Æther Vial", "Urza's Saga", "Counters", "Black Lotus", "Giant Growth", "Dark Ritual",
         ];
         let mut cards: Vec<CardEntry> = names
             .iter()
             .enumerate()
             .map(|(i, n)| CardEntry { name: n.to_string(), oracle_id: format!("id-{i}"), faces: vec![] })
             .collect();
+        cards.push(CardEntry {
+            name: "Emeritus of Conflict // Lightning Bolt".into(),
+            oracle_id: "id-em".into(),
+            faces: vec!["Emeritus of Conflict".into(), "Lightning Bolt".into()],
+        });
         cards.push(CardEntry { name: "Fire // Ice".into(), oracle_id: "id-fi".into(), faces: vec!["Fire".into(), "Ice".into()] });
         cards.push(CardEntry {
             name: "Delver of Secrets // Insectile Aberration".into(),
@@ -147,6 +166,8 @@ pub(crate) mod tests {
             ("Counterspel1", "Counterspell"),
             ("Shivan Dragon ® 4", "Shivan Dragon"),
             ("Lim-Dul's Vault", "Lim-Dûl's Vault"),
+            ("Counterspel", "Counterspell"),
+            ("SerraAngel", "Serra Angel"),
             ("Aether Vial", "Æther Vial"),
         ] {
             let m = best_matches(&c, raw);
@@ -161,6 +182,13 @@ pub(crate) mod tests {
         let m = best_matches(&c, "Serra Angel 3ww");
         assert_eq!(m.best.as_ref().unwrap().id.name, "Serra Angel");
         assert!(m.score() > 0.75);
+    }
+
+    #[test]
+    fn card_name_beats_identical_face_name() {
+        let c = fixture();
+        let m = best_matches(&c, "Lightning Bolt");
+        assert_eq!(m.best.unwrap().id.name, "Lightning Bolt");
     }
 
     #[test]

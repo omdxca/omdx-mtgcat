@@ -125,10 +125,10 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 0.85)]
     pub min_score: f32,
     /// Min lead of the best name over the best different name
-    #[arg(long, default_value_t = 0.08)]
+    #[arg(long, default_value_t = 0.06)]
     pub min_margin: f32,
     /// Min tesseract confidence (0..100)
-    #[arg(long, default_value_t = 55.0)]
+    #[arg(long, default_value_t = 25.0)]
     pub min_ocr_conf: f32,
     /// Min title-strip sharpness (variance of Laplacian)
     #[arg(long, default_value_t = 60.0)]

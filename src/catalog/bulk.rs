@@ -25,7 +25,8 @@ struct BulkItem {
     #[serde(rename = "type")]
     kind: String,
     updated_at: String,
-    download_uri: String,
+    #[serde(default)]
+    download_uri: Option<String>,
     #[serde(default)]
     jsonl_download_uri: Option<String>,
 }
@@ -136,7 +137,11 @@ pub fn update(dir: &Path, force: bool, include_tokens: bool) -> Result<String> {
     }
     let (url, gz) = match &item.jsonl_download_uri {
         Some(u) => (u.clone(), u.ends_with(".gz")),
-        None => (item.download_uri.clone(), item.download_uri.ends_with(".gz")),
+        None => {
+            let u = item.download_uri.clone().ok_or_else(|| anyhow!("oracle_cards has no download URI"))?;
+            let gz = u.ends_with(".gz");
+            (u, gz)
+        }
     };
     eprintln!("mtgcat: downloading {url}");
     let resp = a.get(&url).header("Accept", "application/json, application/gzip, */*").call().with_context(|| format!("GET {url}"))?;

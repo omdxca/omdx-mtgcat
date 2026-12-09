@@ -45,9 +45,29 @@ impl Orient {
     }
 }
 
-/// Title strip region as fractions of the card (x0, y0, x1, y1). Wide enough
-/// to tolerate the quad landing on the outer border or the inner frame.
-pub const TITLE_BOX: (f32, f32, f32, f32) = (0.045, 0.035, 0.80, 0.105);
+/// Title strip region as fractions of the card (x0, y0, x1, y1), for a quad on
+/// the card's outer (black) border.
+pub const TITLE_BOX: (f32, f32, f32, f32) = (0.068, 0.038, 0.84, 0.102);
+/// The same strip when the detector locked onto the inner frame edge instead
+/// (common when the black border blends into a dark background).
+pub const TITLE_BOX_INNER: (f32, f32, f32, f32) = (0.03, 0.008, 0.83, 0.078);
+/// Read regions tried for every frame.
+#[derive(Debug, Clone, Copy)]
+pub struct TitleCrop {
+    pub rect: (f32, f32, f32, f32),
+    /// Upscale factor before OCR.
+    pub scale: u32,
+    /// tesseract page segmentation mode: 7 = one line, 6 = block (several lines).
+    pub psm: u32,
+}
+
+pub const TITLE_CROPS: [TitleCrop; 3] = [
+    TitleCrop { rect: TITLE_BOX, scale: 2, psm: 7 },
+    TitleCrop { rect: TITLE_BOX_INNER, scale: 2, psm: 7 },
+    // Whole top band as a block: tesseract finds the title line itself, which
+    // works when the quad is a little off; each line is matched separately.
+    TitleCrop { rect: (0.0, 0.0, 0.88, 0.115), scale: 1, psm: 6 },
+];
 /// Art box, used for the swap hash (and later for v0.0.2 art matching).
 pub const ART_BOX: (f32, f32, f32, f32) = (0.10, 0.13, 0.90, 0.53);
 
@@ -62,10 +82,10 @@ pub fn crop_frac(img: &RgbImage, b: (f32, f32, f32, f32)) -> RgbImage {
 
 /// Gray title strip ready for OCR: upscaled so text is ~40-50 px tall, contrast
 /// stretched, dark text on light background (inverted if the strip is dark).
-pub fn prepare_title(card: &RgbImage) -> GrayImage {
-    let strip = crop_frac(card, TITLE_BOX);
+pub fn prepare_title(card: &RgbImage, c: &TitleCrop) -> GrayImage {
+    let strip = crop_frac(card, c.rect);
     let g = imageops::grayscale(&strip);
-    let g = imageops::resize(&g, g.width() * 2, g.height() * 2, imageops::FilterType::CatmullRom);
+    let g = if c.scale > 1 { imageops::resize(&g, g.width() * c.scale, g.height() * c.scale, imageops::FilterType::CatmullRom) } else { g };
     let mut hist = [0u32; 256];
     for p in g.pixels() {
         hist[p.0[0] as usize] += 1;
@@ -85,6 +105,17 @@ pub fn prepare_title(card: &RgbImage) -> GrayImage {
     let span = (hi - lo).max(1.0);
     let median = pct(0.5);
     let invert = median < (lo + hi) / 2.0 - 10.0;
+    let g = stretched(&g, lo, span, invert);
+    // Pad with white: tesseract does badly on text touching the image edge.
+    const PAD: u32 = 24;
+    let mut out = GrayImage::from_pixel(g.width() + 2 * PAD, g.height() + 2 * PAD, Luma([255]));
+    for (x, y, p) in g.enumerate_pixels() {
+        out.put_pixel(x + PAD, y + PAD, *p);
+    }
+    out
+}
+
+fn stretched(g: &GrayImage, lo: f32, span: f32, invert: bool) -> GrayImage {
     let mut out = GrayImage::new(g.width(), g.height());
     for (x, y, p) in g.enumerate_pixels() {
         let mut v = ((p.0[0] as f32 - lo) / span * 255.0).clamp(0.0, 255.0);
@@ -95,3 +126,4 @@ pub fn prepare_title(card: &RgbImage) -> GrayImage {
     }
     out
 }
+

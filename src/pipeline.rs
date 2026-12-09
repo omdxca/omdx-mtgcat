@@ -10,7 +10,7 @@ use crate::stream::{CardStream, StreamEvent};
 use crate::tracker::{Track, TrackConfig};
 use crate::vision::detect::{self, DetectConfig, CARD_ASPECT};
 use crate::vision::quality::{self, QualityConfig, Reject};
-use crate::vision::warp::{self, Orient, ART_BOX, TITLE_BOX};
+use crate::vision::warp::{self, Orient, ART_BOX, TITLE_CROPS};
 use crate::vision::{hash, Quad};
 use crate::vote::VoteConfig;
 use anyhow::Result;
@@ -27,19 +27,23 @@ pub struct Confidence {
 
 impl Default for Confidence {
     fn default() -> Self {
-        Confidence { min_score: 0.85, min_margin: 0.08, min_ocr_conf: 55.0 }
+        Confidence { min_score: 0.85, min_margin: 0.06, min_ocr_conf: 25.0 }
     }
 }
 
 /// The confidence rule: OCR confidence high AND match score high AND a clear
-/// lead over the best *different* card.
+/// lead over the best *different* card. An exact hit only needs to beat the
+/// runner-up at all (real names one letter apart, e.g. Lightning Bolt / Colt).
 pub fn is_confident(ocr_conf: f32, m: &matcher::MatchResult, c: &Confidence) -> bool {
-    m.best.is_some() && ocr_conf >= c.min_ocr_conf && m.score() >= c.min_score && m.margin() >= c.min_margin
+    let exact = m.score() >= 0.999 && m.margin() > 0.0;
+    m.best.is_some() && ocr_conf >= c.min_ocr_conf && m.score() >= c.min_score && (m.margin() >= c.min_margin || exact)
 }
 
 #[derive(Debug, Clone)]
 pub struct Attempt {
     pub orient: Orient,
+    /// Index into TITLE_CROPS (0 = outer-border strip, 1 = inner-frame strip, 2 = top band).
+    pub crop: usize,
     pub reject: Option<Reject>,
     pub sharpness: f32,
     pub read: Option<RawRead>,
@@ -127,11 +131,11 @@ impl<'a> Pipeline<'a> {
         }
     }
 
-    fn attempt(&self, card: &RgbImage, o: Orient) -> Attempt {
+    fn attempt(&self, card: &RgbImage, o: Orient, crop: usize) -> Attempt {
         let oc = o.apply(card);
-        let strip = warp::crop_frac(&oc, TITLE_BOX);
+        let strip = warp::crop_frac(&oc, TITLE_CROPS[crop].rect);
         let q = quality::measure(&strip);
-        let mut a = Attempt { orient: o, reject: None, sharpness: q.sharpness, read: None, matched: None, confident: false };
+        let mut a = Attempt { orient: o, crop, reject: None, sharpness: q.sharpness, read: None, matched: None, confident: false };
         if let Err(r) = quality::check(&q, &self.qcfg) {
             a.reject = Some(r);
             return a;
@@ -139,12 +143,28 @@ impl<'a> Pipeline<'a> {
         if self.args.reader == ReaderMode::Vlm {
             return a;
         }
-        let prepared = warp::prepare_title(&oc);
-        match tesseract::read(&prepared) {
-            Ok(r) => {
-                let m = matcher::best_matches(self.catalog, &r.text);
-                a.confident = is_confident(r.confidence, &m, &self.conf);
-                a.matched = Some(m);
+        let tc = &TITLE_CROPS[crop];
+        let prepared = warp::prepare_title(&oc, tc);
+        match tesseract::read(&prepared, tc.psm) {
+            Ok(mut r) => {
+                // Match every line; keep the best (confident first, then score).
+                let mut best: Option<(bool, matcher::MatchResult, String, f32)> = None;
+                for (text, conf) in &r.lines {
+                    if text.chars().filter(|c| c.is_alphabetic()).count() < 3 {
+                        continue;
+                    }
+                    let m = matcher::best_matches(self.catalog, text);
+                    let c = is_confident(*conf, &m, &self.conf);
+                    if best.as_ref().map_or(true, |b| (c, m.score()) > (b.0, b.1.score())) {
+                        best = Some((c, m, text.clone(), *conf));
+                    }
+                }
+                if let Some((c, m, text, conf)) = best {
+                    r.text = text;
+                    r.confidence = conf;
+                    a.confident = c;
+                    a.matched = Some(m);
+                }
                 a.read = Some(r);
             }
             Err(e) => eprintln!("mtgcat: {e:#}"),
@@ -154,7 +174,11 @@ impl<'a> Pipeline<'a> {
 
     fn attempts(&self, card: &RgbImage, orients: &[Orient]) -> Vec<Attempt> {
         std::thread::scope(|s| {
-            let hs: Vec<_> = orients.iter().map(|&o| s.spawn(move || self.attempt(card, o))).collect();
+            let hs: Vec<_> = orients
+                .iter()
+                .flat_map(|&o| (0..TITLE_CROPS.len()).map(move |c| (o, c)))
+                .map(|(o, c)| s.spawn(move || self.attempt(card, o, c)))
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         })
     }
@@ -175,8 +199,9 @@ impl<'a> Pipeline<'a> {
         if self.args.verbose >= 2 {
             for a in &all {
                 eprintln!(
-                    "mtgcat:   {:8} sharp {:7.1} {} {:?} conf {:.0} score {:.3} margin {:.3}",
+                    "mtgcat:   {:8} crop{} sharp {:7.1} {} {:?} conf {:.0} score {:.3} margin {:.3}",
                     a.orient.name(),
+                    a.crop,
                     a.sharpness,
                     a.reject.map_or("ok", |r| r.as_str()),
                     a.read.as_ref().map_or("", |r| r.text.as_str()),
@@ -200,8 +225,9 @@ impl<'a> Pipeline<'a> {
             if due {
                 self.last_vlm = Some(Instant::now());
                 // Prefer the orientation tesseract liked best; default upright.
-                let o = gated_ok.iter().max_by(|a, b| a.score().partial_cmp(&b.score()).unwrap()).map_or(Orient::Upright, |a| a.orient);
-                let strip = warp::crop_frac(&o.apply(card), TITLE_BOX);
+                let (o, crop) = gated_ok.iter().max_by(|a, b| a.score().partial_cmp(&b.score()).unwrap()).map_or((Orient::Upright, 0), |a| (a.orient, a.crop));
+                // Send a taller strip covering both crop positions.
+                let strip = warp::crop_frac(&o.apply(card), (0.02, 0.0, 0.86, 0.11));
                 match v.read(&strip) {
                     Ok(r) => {
                         self.stats.vlm_calls += 1;
@@ -211,7 +237,7 @@ impl<'a> Pipeline<'a> {
                         if self.args.verbose >= 1 {
                             eprintln!("mtgcat: vlm read {:?} in {} ms -> score {:.3} margin {:.3}", r.text, r.millis, m.score(), m.margin());
                         }
-                        return Some(Attempt { orient: o, reject: None, sharpness: 0.0, read: Some(r), matched: Some(m), confident });
+                        return Some(Attempt { orient: o, crop, reject: None, sharpness: 0.0, read: Some(r), matched: Some(m), confident });
                     }
                     Err(e) => eprintln!("mtgcat: vision fallback failed: {e:#}"),
                 }
@@ -226,25 +252,19 @@ impl<'a> Pipeline<'a> {
         let n = self.debug_n;
         let _ = card.save(d.join(format!("{n:05}-card.jpg")));
         if let Some(a) = a {
-            let _ = warp::prepare_title(&a.orient.apply(card)).save(d.join(format!("{n:05}-title-{}.png", a.orient.name())));
+            let _ = warp::prepare_title(&a.orient.apply(card), &TITLE_CROPS[a.crop]).save(d.join(format!("{n:05}-title-{}-crop{}.png", a.orient.name(), a.crop)));
         }
     }
 
     /// Find the card in a frame; for still images that are themselves a card
     /// scan (no background), use the whole image.
     pub fn locate(&self, img: &RgbImage, allow_whole: bool) -> Option<Quad> {
-        if let Some(d) = detect::detect(img, &self.dcfg) {
-            // A tight inner-frame quad inside a whole-card image is fine; but for
-            // whole-card images prefer the full image when the quad is small.
-            if !(allow_whole && d.area_frac < 0.5 && whole_is_card(img)) {
-                return Some(d.quad);
-            }
-        }
+        // A still image that is itself a card scan (card aspect, no background).
         if allow_whole && whole_is_card(img) {
             let (w, h) = (img.width() as f32, img.height() as f32);
             return Some([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
         }
-        None
+        detect::detect(img, &self.dcfg).map(|d| d.quad)
     }
 }
 
@@ -447,7 +467,7 @@ mod tests {
         let cfg = Confidence::default();
         let clear = best_matches(&c, "Lightning Bolt");
         assert!(is_confident(90.0, &clear, &cfg));
-        assert!(!is_confident(30.0, &clear, &cfg), "low OCR confidence");
+        assert!(!is_confident(15.0, &clear, &cfg), "low OCR confidence");
         let fuzzy = best_matches(&c, "Lghtnxng Bxlt");
         assert!(!is_confident(90.0, &fuzzy, &cfg), "low score {fuzzy:?}");
         let ambiguous = best_matches(&c, "Lightning");
