@@ -51,15 +51,27 @@ fn setup_camera_controls(dev: &str, a: &cli::RunArgs, p: &mut pipeline::Pipeline
         }
     }
     match a.focus {
-        FocusMode::Sweep => match focus::FocusCtl::start_sweep(cam) {
+        FocusMode::Sweep => {
+            let cfg = focus::SweepConfig { tune_span: a.focus_tune.max(0), min_good: a.focus_min_sharpness, ..Default::default() };
+            let memory = match a.focus_memory.as_deref() {
+                Some("none") => None,
+                Some(f) => Some(std::path::PathBuf::from(f)),
+                None => focus::default_memory_path(),
+            }
+            .map(|p| (p, dev.to_string()));
+            match focus::FocusCtl::start_sweep(cam, cfg, memory) {
             Some(f) => {
                 if !a.quiet {
-                    eprintln!("mtgcat: focus: autofocus off, will search for the sharpest position (--focus auto to keep the camera's autofocus)");
+                    match f.remembered() {
+                        Some(v) => eprintln!("mtgcat: focus: autofocus off, starting at the remembered position {v}"),
+                        None => eprintln!("mtgcat: focus: autofocus off, will search for the sharpest position (--focus auto to keep the camera's autofocus)"),
+                    }
                 }
                 p.focus = Some(f);
             }
             None => eprintln!("mtgcat: this camera has no manual focus; using its own"),
-        },
+            }
+        }
         mode => match focus::apply_fixed(&cam, mode) {
             Ok(Some(m)) if !a.quiet => eprintln!("mtgcat: {m}"),
             Ok(_) => {}

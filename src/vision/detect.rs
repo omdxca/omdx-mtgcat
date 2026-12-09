@@ -33,6 +33,9 @@ pub struct DetectConfig {
     pub refine: usize,
     /// Penalty per unit of log side-length mismatch (keystone).
     pub skew_weight: f32,
+    /// Keep tracking the previous outline while its edge and structure scores stay above these.
+    pub track_min_edge: f32,
+    pub track_min_struct: f32,
     pub min_area_frac: f32,
     pub aspect_tol: f32,
     /// Weight of the inner-structure score (art box / text box where expected).
@@ -45,7 +48,7 @@ pub struct DetectConfig {
 
 impl Default for DetectConfig {
     fn default() -> Self {
-        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0 }
+        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, track_min_edge: 0.35, track_min_struct: 0.35, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0 }
     }
 }
 
@@ -554,15 +557,6 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
     let scale = small.width() as f32 / fw as f32;
     let gray = imageops::grayscale(&small);
     let blurred = imageproc::filter::gaussian_blur_f32(&gray, 1.2);
-    let mut cands = Vec::new();
-    for (lo, hi) in [(20.0, 60.0), (40.0, 120.0)] {
-        let edges = imageproc::edges::canny(&blurred, lo, hi);
-        let edges = imageproc::morphology::dilate(&edges, Norm::LInf, 1);
-        if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
-            let _ = edges.save(format!("{d}/edges-{lo}.png"));
-        }
-        candidates_from_edges(&edges, cfg, &mut cands);
-    }
     // Edges for support and lines: luminance plus two colour-opponent channels,
     // so a dark green border on brown cardboard (same brightness, different
     // colour) still has an edge.
@@ -584,8 +578,30 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
     if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
         let _ = support_map.save(format!("{d}/support.png"));
     }
-    candidates_from_lines(&raw, &support_map, cfg, &mut cands);
     let frame_area = (small.width() * small.height()) as f32;
+    // Tracking: the outline from the previous frame, snapped onto this frame's
+    // edges, is kept when it still looks like a card (much cheaper than a search).
+    if let Some(p) = prev {
+        let q = refine(&support_map, &p.map(|(x, y)| (x * scale, y * scale)));
+        if is_convex(&q) && (quad_aspect(&q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol {
+            let e = quad_score(&support_map, &q);
+            let st = LAYOUTS.iter().map(|l| structure_support(&support_map, &q, l)).fold(0.0, f32::max);
+            if e >= cfg.track_min_edge && st >= cfg.track_min_struct {
+                let quad = q.map(|(x, y)| (x / scale, y / scale));
+                return Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: poly_area(&q) / frame_area });
+            }
+        }
+    }
+    let mut cands = Vec::new();
+    for (lo, hi) in [(20.0, 60.0), (40.0, 120.0)] {
+        let edges = imageproc::edges::canny(&blurred, lo, hi);
+        let edges = imageproc::morphology::dilate(&edges, Norm::LInf, 1);
+        if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
+            let _ = edges.save(format!("{d}/edges-{lo}.png"));
+        }
+        candidates_from_edges(&edges, cfg, &mut cands);
+    }
+    candidates_from_lines(&raw, &support_map, cfg, &mut cands);
     let (sw, sh) = (small.width() as f32, small.height() as f32);
     // Expand inner-box candidates to the outlines they imply.
     let all_roles = roles();

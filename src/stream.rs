@@ -55,11 +55,16 @@ impl CardStream {
 
     /// Feed a confident read for the card currently in view.
     pub fn observe(&mut self, id: &CardIdentity) -> Option<StreamEvent> {
+        self.observe_read(id, false)
+    }
+
+    /// As `observe`; `strong` reads can print early (see `VoteConfig::fast_votes`).
+    pub fn observe_read(&mut self, id: &CardIdentity, strong: bool) -> Option<StreamEvent> {
         if !self.tracker.in_session() {
             return None;
         }
         let session = self.tracker.session;
-        self.voter.observe(id).map(|e| match e {
+        self.voter.observe_read(id, strong).map(|e| match e {
             VoteEvent::Card { id, votes } => StreamEvent::Card { session, id, votes },
             VoteEvent::Corrected { id, previous, votes, .. } => StreamEvent::Corrected { session, id, previous, votes },
         })

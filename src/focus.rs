@@ -10,6 +10,12 @@
 //! peak, refine in single steps around the peak, then move to the best
 //! position and lock. It starts over when a new card session begins and the
 //! locked position is no longer sharp, or when sharpness collapses.
+//!
+//! The locked position is remembered (a small state file). Next start goes
+//! straight there, so the first read does not wait for a search; a short
+//! fine-tune (a few positions either side) runs while reading continues, and
+//! the full search only happens if nothing near the remembered position is
+//! sharp.
 
 use crate::capture::controls::{Cam, CID_FOCUS_ABSOLUTE, CID_FOCUS_AUTO};
 use std::collections::VecDeque;
@@ -61,11 +67,15 @@ pub struct SweepConfig {
     pub relock_after: usize,
     /// On a new card, keep the lock when sharpness is at least this fraction of the reference.
     pub keep_ratio: f64,
+    /// Fine-tune this far each side of a remembered position (0 = just use it).
+    pub tune_span: i64,
+    /// Sharpness that counts as good enough to keep a remembered position.
+    pub min_good: f64,
 }
 
 impl Default for SweepConfig {
     fn default() -> Self {
-        SweepConfig { coarse: 25, fine_span: 10, settle: 0.45, samples: 3, stop_ratio: 0.5, relock_ratio: 0.5, relock_after: 8, keep_ratio: 0.6 }
+        SweepConfig { coarse: 25, fine_span: 10, settle: 0.45, samples: 3, stop_ratio: 0.5, relock_ratio: 0.5, relock_after: 8, keep_ratio: 0.6, tune_span: 10, min_good: 20.0 }
     }
 }
 
@@ -73,6 +83,8 @@ impl Default for SweepConfig {
 enum Stage {
     Coarse,
     Fine,
+    /// Short check around a remembered position (reading continues meanwhile).
+    Tune,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +116,8 @@ pub struct Sweeper {
     total: usize,
     started: f64,
     pub sweeps: u32,
+    /// A remembered position is being checked (reads are not paused).
+    tuning: bool,
     /// Messages for the caller to print (drained by `take_log`).
     log: Vec<String>,
 }
@@ -116,7 +130,25 @@ fn median(v: &[f64]) -> f64 {
 
 impl Sweeper {
     pub fn new(cfg: SweepConfig, range: Range, current: i64) -> Sweeper {
-        Sweeper { cfg, range, phase: Phase::Idle, stage: Stage::Coarse, queue: VecDeque::new(), results: Vec::new(), current, reference: 0.0, total: 0, started: 0.0, sweeps: 0, log: Vec::new() }
+        Sweeper { cfg, range, phase: Phase::Idle, stage: Stage::Coarse, queue: VecDeque::new(), results: Vec::new(), current, reference: 0.0, total: 0, started: 0.0, sweeps: 0, tuning: false, log: Vec::new() }
+    }
+
+    /// Start from a remembered position: the caller sets the lens there now; the
+    /// first card frames fine-tune around it instead of a full search.
+    pub fn remembered(cfg: SweepConfig, range: Range, v: i64) -> Sweeper {
+        let mut s = Sweeper::new(cfg, range, v);
+        s.current = s.snap(v);
+        s.tuning = true;
+        s
+    }
+
+    pub fn is_tuning(&self) -> bool {
+        self.tuning
+    }
+
+    /// Locked position and its sharpness, when locked on something sharp.
+    pub fn locked_at(&self) -> Option<(i64, f64)> {
+        (matches!(self.phase, Phase::Locked { .. }) && self.reference >= self.cfg.min_good).then_some((self.current, self.reference))
     }
 
     #[cfg(test)]
@@ -129,8 +161,9 @@ impl Sweeper {
         self.reference
     }
 
+    /// Searching in a way that should pause reading (not the fine-tune).
     pub fn is_sweeping(&self) -> bool {
-        matches!(self.phase, Phase::Moving { .. } | Phase::Sampling { .. } | Phase::Verify { .. }) || (self.phase == Phase::Idle)
+        !self.tuning && (matches!(self.phase, Phase::Moving { .. } | Phase::Sampling { .. } | Phase::Verify { .. }) || self.phase == Phase::Idle)
     }
 
     #[cfg(test)]
@@ -145,6 +178,7 @@ impl Sweeper {
     pub fn status(&self) -> String {
         match &self.phase {
             Phase::Locked { .. } => format!("focus {} (locked)", self.current),
+            _ if self.tuning => format!("focus {} (fine-tune)", self.current),
             Phase::Idle => "focus: waiting".to_string(),
             _ => format!("focus {} (searching {}/{})", self.current, self.results.len() + 1, self.results.len() + 1 + self.queue.len()),
         }
@@ -189,9 +223,38 @@ impl Sweeper {
         self.goto_forced(t, first, Then::Sample, true)
     }
 
+    fn start_tune(&mut self, t: f64) -> Option<i64> {
+        self.started = t;
+        self.stage = Stage::Tune;
+        self.results.clear();
+        let (v, step) = (self.current, self.range.step.max(1));
+        let mut q = VecDeque::new();
+        let mut d = step;
+        // remembered position first (the read is already running there), then below, then above
+        let mut below = Vec::new();
+        let mut above = Vec::new();
+        while d <= self.cfg.tune_span {
+            below.push(self.snap(v - d));
+            above.push(self.snap(v + d));
+            d += step;
+        }
+        for c in below.into_iter().chain(above) {
+            if c != v && !q.contains(&c) {
+                q.push_back(c);
+            }
+        }
+        self.queue = q;
+        self.total = self.queue.len() + 1;
+        self.log.push(format!("focus: starting at remembered position {v}; fine-tuning ±{} while reading", self.cfg.tune_span));
+        self.goto_forced(t, v, Then::Sample, true)
+    }
+
     /// A new card session began (or a swap). Search again unless the current
     /// position is still sharp.
     pub fn restart(&mut self, t: f64) -> Option<i64> {
+        if self.tuning {
+            return None; // keep checking the remembered position
+        }
         match self.phase {
             Phase::Locked { .. } if self.reference > 0.0 => {
                 self.phase = Phase::Verify { got: Vec::new() };
@@ -210,6 +273,15 @@ impl Sweeper {
     }
 
     fn advance(&mut self, t: f64) -> Option<i64> {
+        if self.stage == Stage::Tune && self.queue.is_empty() {
+            let best = self.best().unwrap_or((self.current, 0.0));
+            if best.1 < self.cfg.min_good {
+                self.tuning = false;
+                self.log.push(format!("focus: nothing sharp near the remembered position (best {}:{:.1}); full search", best.0, best.1));
+                return self.start_sweep(t);
+            }
+            return self.finish(t);
+        }
         if self.stage == Stage::Coarse {
             let best = self.best().map_or(0.0, |b| b.1);
             let n = self.results.len();
@@ -267,6 +339,7 @@ impl Sweeper {
     pub fn feed(&mut self, t: f64, sharp: Option<f64>) -> Option<i64> {
         let sharp = sharp?;
         match self.phase.clone() {
+            Phase::Idle if self.tuning => self.start_tune(t),
             Phase::Idle => self.start_sweep(t),
             Phase::Moving { until, then } => {
                 if t >= until {
@@ -291,6 +364,7 @@ impl Sweeper {
                         // Measured at the final position; this is what later frames are compared to.
                         self.reference = m.max(self.reference * 0.5);
                         self.phase = Phase::Locked { low: 0 };
+                        self.tuning = false;
                         None
                     }
                 }
@@ -325,19 +399,60 @@ impl Sweeper {
     }
 }
 
+/// Where the last good focus position is kept: one line per camera, "<device>\t<value>".
+pub fn default_memory_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state")))?;
+    Some(base.join("mtgcat").join("focus.tsv"))
+}
+
+pub fn recall(path: &std::path::Path, device: &str) -> Option<i64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines().filter_map(|l| l.split_once('\t')).filter(|(d, _)| *d == device).filter_map(|(_, v)| v.trim().parse().ok()).last()
+}
+
+pub fn remember(path: &std::path::Path, device: &str, v: i64) -> std::io::Result<()> {
+    let mut lines: Vec<String> = std::fs::read_to_string(path).unwrap_or_default().lines().filter(|l| l.split_once('\t').map_or(false, |(d, _)| d != device)).map(String::from).collect();
+    lines.push(format!("{device}\t{v}"));
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, lines.join("\n") + "\n")?;
+    std::fs::rename(tmp, path)
+}
+
 /// Sweeper plus the camera it drives.
 pub struct FocusCtl {
     cam: Cam,
     sweeper: Sweeper,
+    /// (state file, device key) for remembering the locked position.
+    memory: Option<(std::path::PathBuf, String)>,
+    saved: Option<i64>,
 }
 
 impl FocusCtl {
-    /// Switch autofocus off and prepare to search. None if the camera has no manual focus.
-    pub fn start_sweep(cam: Cam) -> Option<FocusCtl> {
+    /// Switch autofocus off and prepare to search; with a remembered position, go
+    /// there right away. None if the camera has no manual focus.
+    pub fn start_sweep(cam: Cam, cfg: SweepConfig, memory: Option<(std::path::PathBuf, String)>) -> Option<FocusCtl> {
         let (min, max, step) = cam.focus_range()?;
         cam.set(CID_FOCUS_AUTO, 0).ok()?;
-        let cur = cam.get(CID_FOCUS_ABSOLUTE).unwrap_or(max);
-        Some(FocusCtl { sweeper: Sweeper::new(SweepConfig::default(), Range { min, max, step }, cur), cam })
+        let range = Range { min, max, step };
+        let known = memory.as_ref().and_then(|(p, d)| recall(p, d)).filter(|v| (min..=max).contains(v));
+        let sweeper = match known {
+            Some(v) => {
+                let _ = cam.set(CID_FOCUS_ABSOLUTE, v);
+                Sweeper::remembered(cfg, range, v)
+            }
+            None => {
+                let cur = cam.get(CID_FOCUS_ABSOLUTE).unwrap_or(max);
+                Sweeper::new(cfg, range, cur)
+            }
+        };
+        Some(FocusCtl { sweeper, cam, memory, saved: known })
+    }
+
+    pub fn remembered(&self) -> Option<i64> {
+        self.saved
     }
 
     pub fn is_sweeping(&self) -> bool {
@@ -349,7 +464,11 @@ impl FocusCtl {
     }
 
     /// Feed a frame; moves the lens when the search says so. Returns log lines.
-    pub fn on_frame(&mut self, t: f64, sharp: Option<f64>, new_session: bool) -> Vec<String> {
+    /// `has_card`: a card is in view (a fine-tune only measures cards).
+    pub fn on_frame(&mut self, t: f64, sharp: Option<f64>, new_session: bool, has_card: bool) -> Vec<String> {
+        if self.sweeper.is_tuning() && !has_card {
+            return self.sweeper.take_log();
+        }
         if new_session {
             if let Some(v) = self.sweeper.restart(t) {
                 self.set(v);
@@ -357,6 +476,15 @@ impl FocusCtl {
         }
         if let Some(v) = self.sweeper.feed(t, sharp) {
             self.set(v);
+        }
+        if let (Some((v, _)), Some((path, dev))) = (self.sweeper.locked_at(), self.memory.as_ref()) {
+            if self.saved != Some(v) {
+                match remember(path, dev, v) {
+                    Ok(()) => self.sweeper.log.push(format!("focus {v} remembered in {}", path.display())),
+                    Err(e) => self.sweeper.log.push(format!("could not save focus to {}: {e}", path.display())),
+                }
+                self.saved = Some(v);
+            }
         }
         self.sweeper.take_log()
     }
@@ -559,6 +687,49 @@ mod tests {
             }
         }
         assert!(started && sw.sweeps == 2);
+    }
+
+    #[test]
+    fn remembered_position_tunes_nearby_without_a_full_search() {
+        let mut sw = Sweeper::remembered(SweepConfig::default(), R, 30);
+        assert!(!sw.is_sweeping(), "reads continue during the fine-tune");
+        let (sets, t) = drive(&mut sw, &gauss(35, 15.0), 0.3, 60.0, 0.1);
+        assert!(sw.is_locked());
+        assert_eq!(sw.sweeps, 0, "no full search");
+        assert!((sw.current() - 35).abs() <= 5, "{} {sets:?}", sw.current());
+        assert!(sets.iter().all(|v| (20..=40).contains(v)), "{sets:?}");
+        assert!(t < 5.0, "{t}");
+        assert_eq!(sw.locked_at().map(|l| l.0), Some(sw.current()));
+    }
+
+    #[test]
+    fn remembered_position_far_off_falls_back_to_a_full_search() {
+        let mut sw = Sweeper::remembered(SweepConfig::default(), R, 30);
+        let (_, _) = drive(&mut sw, &gauss(180, 15.0), 0.3, 80.0, 0.1);
+        assert!(sw.is_locked());
+        assert_eq!(sw.sweeps, 1);
+        assert!((sw.current() - 180).abs() <= 5, "{}", sw.current());
+    }
+
+    #[test]
+    fn new_card_during_the_fine_tune_does_not_restart() {
+        let mut sw = Sweeper::remembered(SweepConfig::default(), R, 30);
+        sw.feed(0.0, Some(50.0));
+        assert_eq!(sw.restart(0.1), None);
+        assert_eq!(sw.sweeps, 0);
+    }
+
+    #[test]
+    fn memory_file_round_trip() {
+        let dir = std::env::temp_dir().join(format!("mtgcat-focus-{}", std::process::id()));
+        let p = dir.join("focus.tsv");
+        assert_eq!(recall(&p, "/dev/a"), None);
+        remember(&p, "/dev/a", 30).unwrap();
+        remember(&p, "/dev/b", 90).unwrap();
+        remember(&p, "/dev/a", 35).unwrap();
+        assert_eq!(recall(&p, "/dev/a"), Some(35));
+        assert_eq!(recall(&p, "/dev/b"), Some(90));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

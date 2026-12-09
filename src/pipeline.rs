@@ -5,7 +5,7 @@ use crate::capture::{Frame, FrameSource};
 use crate::catalog::{matcher, CardIdentity, Catalog};
 use crate::cli::{Flip, ReaderMode, RunArgs};
 use crate::output::{now_ts, Output, Record};
-use crate::read::{tesseract, vlm::Vlm, RawRead};
+use crate::read::{tesseract, vlm::{self, Vlm, VlmWorker}, RawRead};
 use crate::stream::{CardStream, StreamEvent};
 use crate::preview::overlay::{Overlay, PState};
 use crate::tracker::{Track, TrackConfig};
@@ -24,20 +24,31 @@ pub struct Confidence {
     pub min_score: f32,
     pub min_margin: f32,
     pub min_ocr_conf: f32,
+    /// Second, looser rule for stylised (old-frame) titles that OCR garbles:
+    /// a lower match score is accepted when the lead over the next card is wide
+    /// and the text is long enough to mean something. 0 = off.
+    pub loose_score: f32,
+    pub loose_margin: f32,
 }
 
 impl Default for Confidence {
     fn default() -> Self {
-        Confidence { min_score: 0.85, min_margin: 0.06, min_ocr_conf: 25.0 }
+        Confidence { min_score: 0.85, min_margin: 0.06, min_ocr_conf: 25.0, loose_score: 0.72, loose_margin: 0.15 }
     }
 }
+
+/// tesseract word confidence still required by the loose rule (it rejects pure noise).
+pub const LOOSE_MIN_OCR_CONF: f32 = 5.0;
 
 /// The confidence rule: OCR confidence high AND match score high AND a clear
 /// lead over the best *different* card. An exact hit only needs to beat the
 /// runner-up at all (real names one letter apart, e.g. Lightning Bolt / Colt).
 pub fn is_confident(ocr_conf: f32, m: &matcher::MatchResult, c: &Confidence) -> bool {
     let exact = m.score() >= 0.999 && m.margin() > 0.0;
-    m.best.is_some() && ocr_conf >= c.min_ocr_conf && m.score() >= c.min_score && (m.margin() >= c.min_margin || exact)
+    let strict = ocr_conf >= c.min_ocr_conf && m.score() >= c.min_score && (m.margin() >= c.min_margin || exact);
+    let letters = m.query.chars().filter(|ch| ch.is_alphabetic()).count();
+    let loose = c.loose_score > 0.0 && m.score() >= c.loose_score && m.margin() >= c.loose_margin && letters >= 8 && ocr_conf >= LOOSE_MIN_OCR_CONF;
+    m.best.is_some() && (strict || loose)
 }
 
 #[derive(Debug, Clone)]
@@ -73,10 +84,12 @@ pub struct Pipeline<'a> {
     pub conf: Confidence,
     pub qcfg: QualityConfig,
     pub dcfg: DetectConfig,
-    vlm: Option<Vlm>,
-    last_vlm: Option<Instant>,
+    vlm: Option<VlmWorker>,
+    /// Orientation and crop the vision model should read next (set by `read_card`).
+    vlm_want: Option<(Orient, usize)>,
     debug_n: u64,
     prev_quad: Option<Quad>,
+    locate_n: u64,
     pub preview: Option<std::sync::Arc<crate::preview::Hub>>,
     pub focus: Option<crate::focus::FocusCtl>,
     pub stats: Stats,
@@ -98,7 +111,7 @@ pub struct Stats {
 
 impl<'a> Pipeline<'a> {
     pub fn new(catalog: &'a Catalog, args: RunArgs) -> Result<Self> {
-        let conf = Confidence { min_score: args.min_score, min_margin: args.min_margin, min_ocr_conf: args.min_ocr_conf };
+        let conf = Confidence { min_score: args.min_score, min_margin: args.min_margin, min_ocr_conf: args.min_ocr_conf, loose_score: args.loose_score, loose_margin: args.loose_margin };
         let qcfg = QualityConfig { min_sharpness: args.min_sharpness, max_glare: args.max_glare, ..Default::default() };
         let vlm = match args.reader {
             ReaderMode::Tesseract => None,
@@ -106,9 +119,9 @@ impl<'a> Pipeline<'a> {
                 let v = Vlm::new(&args.endpoint, &args.model, Duration::from_secs(30));
                 if v.reachable() {
                     if !args.quiet {
-                        eprintln!("mtgcat: vision fallback on ({} {})", args.model, args.endpoint);
+                        eprintln!("mtgcat: vision model on ({} {})", args.model, args.endpoint);
                     }
-                    Some(v)
+                    Some(VlmWorker::spawn(v, args.vlm_width, args.input.is_none()))
                 } else if mode == ReaderMode::Vlm {
                     anyhow::bail!("--reader vlm but {} is not reachable (start it with `models serve {} --port 8081`)", args.endpoint, args.model);
                 } else {
@@ -125,7 +138,7 @@ impl<'a> Pipeline<'a> {
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, last_vlm: None, debug_n: 0, prev_quad: None, preview: None, focus: None, stats: Stats::default() })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default() })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -153,6 +166,9 @@ impl<'a> Pipeline<'a> {
         }
         let tc = &TITLE_CROPS[crop];
         let prepared = warp::prepare_title(&oc, tc);
+        if let (Some(d), true) = (&self.args.debug_dir, self.args.verbose >= 2) {
+            let _ = prepared.save(d.join(format!("{:05}-try-{}-crop{crop}.png", self.debug_n + 1, o.name())));
+        }
         match tesseract::read(&prepared, tc.psm) {
             Ok(mut r) => {
                 // Match every line; keep the best (confident first, then score).
@@ -223,50 +239,79 @@ impl<'a> Pipeline<'a> {
             self.stats.gated += 1;
         }
         let best = pick_best(all.clone());
-        if best.as_ref().map_or(false, |b| b.confident) {
+        self.vlm_want = None;
+        if best.as_ref().map_or(false, |b| self.is_strong(b)) {
             return best;
         }
-        // Vision fallback: only on frames that passed the gate, rate limited.
+        // Ask the vision model too (in the background) unless tesseract already has an
+        // exact read; only for strips that passed its sharpness gate.
         let gated_ok: Vec<&Attempt> = all.iter().filter(|a| a.vlm_ok).collect();
-        if let (Some(v), false) = (&self.vlm, gated_ok.is_empty()) {
-            let due = self.last_vlm.map_or(true, |t| t.elapsed().as_secs_f64() >= self.args.vlm_interval);
-            if due {
-                self.last_vlm = Some(Instant::now());
-                // Prefer the orientation tesseract liked best; default upright.
-                // Ties (e.g. no tesseract text at all) keep the first, i.e. upright.
-                // A turned or mirrored orientation is only trusted when tesseract is clearly
-                // better there; junk reads of a stylised title can fuzzy-match something at
-                // 0.7 in the wrong orientation and would send the vision model a mirrored strip.
-                let mut pick: Option<&Attempt> = gated_ok.iter().copied().find(|a| a.orient == Orient::Upright);
-                for a in &gated_ok {
-                    let base = pick.map_or(0.0, |p| p.score());
-                    let needed = if pick.map_or(false, |p| p.orient == Orient::Upright) { (base + 0.15).max(0.8) } else { base };
-                    if pick.is_none() && a.score() > base || a.score() > needed {
-                        pick = Some(a);
-                    }
-                }
-                let (o, crop) = pick.map_or((Orient::Upright, 0), |a| (a.orient, a.crop));
-                // Send a taller strip covering both crop positions.
-                let strip = warp::crop_frac(&o.apply(card), (0.02, 0.0, 0.88, 0.2));
-                match v.read(&strip) {
-                    Ok(r) => {
-                        self.stats.vlm_calls += 1;
-                        self.stats.vlm_ms += r.millis;
-                        // No word-prefix leniency: a VLM doesn't add OCR junk, but it
-                        // can invent a plausible name ("Ghastly Golem" must not
-                        // become the real card "Ghastly").
-                        let m = matcher::best_matches_strict(self.catalog, &r.text);
-                        let confident = is_confident(r.confidence, &m, &self.conf);
-                        if self.args.verbose >= 1 {
-                            eprintln!("mtgcat: vlm read {:?} in {} ms -> score {:.3} margin {:.3}", r.text, r.millis, m.score(), m.margin());
-                        }
-                        return Some(Attempt { orient: o, crop, reject: None, vlm_ok: true, sharpness: 0.0, read: Some(r), matched: Some(m), confident });
-                    }
-                    Err(e) => eprintln!("mtgcat: vision fallback failed: {e:#}"),
+        if self.vlm.is_some() && !gated_ok.is_empty() {
+            // Prefer the orientation tesseract liked best; default upright.
+            // Ties (e.g. no tesseract text at all) keep the first, i.e. upright.
+            // A turned or mirrored orientation is only trusted when tesseract is clearly
+            // better there; junk reads of a stylised title can fuzzy-match something at
+            // 0.7 in the wrong orientation and would send the vision model a mirrored strip.
+            let mut pick: Option<&Attempt> = gated_ok.iter().copied().find(|a| a.orient == Orient::Upright);
+            for a in &gated_ok {
+                let base = pick.map_or(0.0, |p| p.score());
+                let needed = if pick.map_or(false, |p| p.orient == Orient::Upright) { (base + 0.15).max(0.8) } else { base };
+                if pick.is_none() && a.score() > base || a.score() > needed {
+                    pick = Some(a);
                 }
             }
+            self.vlm_want = Some(pick.map_or((Orient::Upright, 0), |a| (a.orient, a.crop)));
         }
         best
+    }
+
+    /// An exact match of a real card name with a clear lead (fast-accept rule).
+    pub fn is_strong(&self, a: &Attempt) -> bool {
+        a.confident && a.matched.as_ref().map_or(false, |m| m.score() >= 0.999 && m.margin() >= self.args.fast_margin)
+    }
+
+    /// Start a vision-model read of the strip `read_card` asked for, if the model is
+    /// idle and due. Before a name is printed it runs back to back; after, at most
+    /// every --vlm-interval seconds (it only matters for corrections then).
+    pub fn submit_vlm(&mut self, card: &RgbImage, tag: u64, printed: bool) {
+        let (Some(w), Some((o, crop))) = (self.vlm.as_mut(), self.vlm_want) else { return };
+        if w.busy() {
+            return;
+        }
+        let gap = if printed { self.args.vlm_interval } else { 0.0 };
+        if w.last_start.map_or(false, |t| t.elapsed().as_secs_f64() < gap) {
+            return;
+        }
+        // A taller strip covering both crop positions.
+        let strip = warp::crop_frac(&o.apply(card), (0.02, 0.0, 0.88, 0.2));
+        w.submit(vlm::Job { strip, tag, orient: o, crop });
+    }
+
+    /// The vision model's answer for card session `tag`, if one is ready
+    /// (`wait`: block until the request in flight finishes).
+    pub fn poll_vlm(&mut self, tag: u64, wait: bool) -> Option<Attempt> {
+        let d = self.vlm.as_mut()?.poll(wait)?;
+        let r = match d.res {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("mtgcat: vision model failed: {e}");
+                return None;
+            }
+        };
+        self.stats.vlm_calls += 1;
+        self.stats.vlm_ms += r.millis;
+        if d.tag != tag {
+            return None; // a different card by now
+        }
+        // No word-prefix leniency: a VLM doesn't add OCR junk, but it
+        // can invent a plausible name ("Ghastly Golem" must not
+        // become the real card "Ghastly").
+        let m = matcher::best_matches_strict(self.catalog, &r.text);
+        let confident = is_confident(r.confidence, &m, &self.conf);
+        if self.args.verbose >= 1 {
+            eprintln!("mtgcat: vlm read {:?} in {} ms -> score {:.3} margin {:.3}", r.text, r.millis, m.score(), m.margin());
+        }
+        Some(Attempt { orient: d.orient, crop: d.crop, reject: None, vlm_ok: true, sharpness: 0.0, read: Some(r), matched: Some(m), confident })
     }
 
     fn debug_save(&mut self, card: &RgbImage, a: Option<&Attempt>) {
@@ -287,7 +332,15 @@ impl<'a> Pipeline<'a> {
             let (w, h) = (img.width() as f32, img.height() as f32);
             return Some([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
         }
-        let q = detect::detect(img, &self.dcfg, if allow_whole { None } else { self.prev_quad.as_ref() }).map(|d| d.quad);
+        let t0 = Instant::now();
+        // Track the previous outline, with a full search every few frames anyway
+        // so a wrong lock cannot stick.
+        self.locate_n += 1;
+        let prev = if allow_whole || self.locate_n % 8 == 0 { None } else { self.prev_quad.as_ref() };
+        let q = detect::detect(img, &self.dcfg, prev).map(|d| d.quad);
+        if self.args.verbose >= 2 {
+            eprintln!("mtgcat: detect {} ms", t0.elapsed().as_millis());
+        }
         self.prev_quad = q;
         q
     }
@@ -328,7 +381,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
     let a = p.args.clone();
     let per_file = !live && !a.sequence;
     let tcfg = TrackConfig { absent_secs: a.absent, swap_bits: a.swap_bits, ..Default::default() };
-    let vcfg = VoteConfig { votes_to_print: if per_file { 1 } else { a.votes }, correction_margin: a.correction_margin };
+    let vcfg = VoteConfig { votes_to_print: if per_file { 1 } else { a.votes }, correction_margin: a.correction_margin, fast_votes: a.fast_votes };
     let mut stream = CardStream::new(tcfg, vcfg);
     let started = Instant::now();
     let mut last_read = f64::NEG_INFINITY;
@@ -379,7 +432,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
             stream = CardStream::new(tcfg, vcfg);
             last_read = f64::NEG_INFINITY;
         }
-        let quad = p.locate(&img, !live);
+        let quad = p.locate(&img, per_file);
         let card = quad.as_ref().and_then(|q| warp::warp_card(&img, q));
         let h = card.as_ref().map(|c| hash::dhash(&warp::crop_frac(c, ART_BOX)));
         ov.quad = quad.filter(|_| card.is_some());
@@ -425,7 +478,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                 None => Some(warp::crop_frac(&img, (0.3, 0.3, 0.7, 0.7))),
             };
             let sharp = strip.map(|s| quality::measure(&s).sharpness as f64).unwrap_or(0.0);
-            for l in f.on_frame(t, Some(sharp), new_session) {
+            for l in f.on_frame(t, Some(sharp), new_session, cur_roi.is_some()) {
                 if !a.quiet {
                     eprintln!("mtgcat: {l}");
                 }
@@ -461,87 +514,104 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
             }
             continue;
         };
-        if !matches!(track, Track::NewCard | Track::Swapped | Track::Same) || t - last_read < a.read_interval {
+        if !matches!(track, Track::NewCard | Track::Swapped | Track::Same) {
             continue;
         }
         if p.focus.as_ref().map_or(false, |f| f.is_sweeping()) {
             status(&mut last_status, "focusing", a.quiet);
             continue;
         }
-        last_read = t;
-        let att = p.read_card(&card);
-        p.debug_save(&card, att.as_ref());
-        let Some(att) = att else { continue };
-        ov.rot180 = att.orient == Orient::Rot180;
-        ov.state = match (att.confident, att.reject) {
-            (true, _) => PState::Confident,
-            (false, Some(r)) => {
-                ov.reason = r.as_str().to_string();
-                PState::Poor
-            }
-            _ => PState::Reading,
-        };
-        push(&mut ov);
-        if a.verbose >= 1 {
-            eprintln!(
-                "mtgcat: {label} t={t:.2} {} {:?} conf {:.0} -> {} score {:.3} margin {:.3}{}",
-                att.orient.name(),
-                att.read.as_ref().map_or("", |r| r.text.as_str()),
-                att.read.as_ref().map_or(0.0, |r| r.confidence),
-                att.id().map_or("-", |i| i.name.as_str()),
-                att.score(),
-                att.matched.as_ref().map_or(0.0, |m| m.margin()),
-                if att.confident { " CONFIDENT" } else { att.reject.map_or("", |r| r.as_str()) }
-            );
+        // Reads for this frame: the vision model's answer if one came back (it runs in
+        // the background), then tesseract's, rate limited by --read-interval.
+        let tag = stream.tracker.session;
+        let mut atts: Vec<Attempt> = Vec::new();
+        if live {
+            atts.extend(p.poll_vlm(tag, false));
         }
-        if !att.confident {
-            if live {
-                status(&mut last_status, if att.reject.is_some() { "card in view, waiting for a clear picture" } else { "card in view, reading" }, a.quiet);
-            } else if per_file && !a.quiet {
+        if t - last_read >= a.read_interval {
+            last_read = t;
+            let att = p.read_card(&card);
+            p.debug_save(&card, att.as_ref());
+            p.submit_vlm(&card, tag, stream.voter.emitted().is_some());
+            atts.extend(att);
+            if !live {
+                // Files: wait for the answer so results don't depend on timing.
+                atts.extend(p.poll_vlm(tag, true));
+            }
+        }
+        let n_atts = atts.len();
+        for (ai, att) in atts.into_iter().enumerate() {
+            ov.rot180 = att.orient == Orient::Rot180;
+            ov.state = match (att.confident, att.reject) {
+                (true, _) => PState::Confident,
+                (false, Some(r)) => {
+                    ov.reason = r.as_str().to_string();
+                    PState::Poor
+                }
+                _ => PState::Reading,
+            };
+            push(&mut ov);
+            if a.verbose >= 1 {
                 eprintln!(
-                    "mtgcat: {label}: not confident (best guess {:?}, score {:.3}{})",
+                    "mtgcat: {label} t={t:.2} {} {:?} conf {:.0} -> {} score {:.3} margin {:.3}{}",
+                    att.orient.name(),
+                    att.read.as_ref().map_or("", |r| r.text.as_str()),
+                    att.read.as_ref().map_or(0.0, |r| r.confidence),
                     att.id().map_or("-", |i| i.name.as_str()),
                     att.score(),
-                    att.reject.map_or(String::new(), |r| format!(", {}", r.as_str()))
+                    att.matched.as_ref().map_or(0.0, |m| m.margin()),
+                    if att.confident { " CONFIDENT" } else { att.reject.map_or("", |r| r.as_str()) }
                 );
             }
-            continue;
-        }
-        p.stats.confident += 1;
-        let id = att.id().unwrap().clone();
-        let ev = stream.observe(&id);
-        ov.guess = stream.voter.leader().map(|(n, v)| (n.to_string(), v));
-        push(&mut ov);
-        let Some(ev) = ev else { continue };
-        let source = (!live).then_some(label.as_str());
-        let accepted = |name: &str| !a.confirm || confirm(name);
-        match ev {
-            StreamEvent::Card { session, id, votes } => {
-                if !accepted(&id.name) {
-                    stream.voter.reset();
-                    continue;
+            if !att.confident {
+                if live {
+                    status(&mut last_status, if att.reject.is_some() { "card in view, waiting for a clear picture" } else { "card in view, reading" }, a.quiet);
+                } else if per_file && !a.quiet && ai + 1 == n_atts {
+                    eprintln!(
+                        "mtgcat: {label}: not confident (best guess {:?}, score {:.3}{})",
+                        att.id().map_or("-", |i| i.name.as_str()),
+                        att.score(),
+                        att.reject.map_or(String::new(), |r| format!(", {}", r.as_str()))
+                    );
                 }
-                p.stats.printed += 1;
-                ov.last_printed = Some(id.name.clone());
-                push(&mut ov);
-                out.emit(&record("card", &id, None, &att, votes, session, source))?;
+                continue;
             }
-            StreamEvent::Corrected { session, id, previous, votes } => {
-                if !accepted(&id.name) {
-                    stream.voter.reset();
-                    continue;
+            p.stats.confident += 1;
+            let id = att.id().unwrap().clone();
+            let ev = stream.observe_read(&id, p.is_strong(&att));
+            ov.guess = stream.voter.leader().map(|(n, v)| (n.to_string(), v));
+            push(&mut ov);
+            let Some(ev) = ev else { continue };
+            let source = (!live).then_some(label.as_str());
+            let accepted = |name: &str| !a.confirm || confirm(name);
+            match ev {
+                StreamEvent::Card { session, id, votes } => {
+                    if !accepted(&id.name) {
+                        stream.voter.reset();
+                        continue;
+                    }
+                    p.stats.printed += 1;
+                    ov.last_printed = Some(id.name.clone());
+                    push(&mut ov);
+                    out.emit(&record("card", &id, None, &att, votes, session, source))?;
                 }
-                p.stats.corrected += 1;
-                ov.last_printed = Some(id.name.clone());
-                push(&mut ov);
-                out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source))?;
+                StreamEvent::Corrected { session, id, previous, votes } => {
+                    if !accepted(&id.name) {
+                        stream.voter.reset();
+                        continue;
+                    }
+                    p.stats.corrected += 1;
+                    ov.last_printed = Some(id.name.clone());
+                    push(&mut ov);
+                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source))?;
+                }
+                _ => {}
             }
-            _ => {}
+            if a.once {
+                return Ok(0);
+            }
         }
-        if a.once {
-            return Ok(0);
         }
-    }
     Ok(0)
 }
 
@@ -571,7 +641,7 @@ mod tests {
     #[test]
     fn confidence_rule_needs_all_three() {
         let c = fixture();
-        let cfg = Confidence::default();
+        let cfg = Confidence { loose_score: 0.0, ..Confidence::default() };
         let clear = best_matches(&c, "Lightning Bolt");
         assert!(is_confident(90.0, &clear, &cfg));
         assert!(!is_confident(15.0, &clear, &cfg), "low OCR confidence");
@@ -579,5 +649,18 @@ mod tests {
         assert!(!is_confident(90.0, &fuzzy, &cfg), "low score {fuzzy:?}");
         let ambiguous = best_matches(&c, "Lightning");
         assert!(!is_confident(90.0, &ambiguous, &cfg), "small margin {ambiguous:?}");
+    }
+
+    #[test]
+    fn loose_rule_takes_a_garbled_old_title_only_with_a_wide_lead() {
+        let c = fixture();
+        let cfg = Confidence::default();
+        let garbled = best_matches(&c, "Lightnlng Boit");
+        assert!(is_confident(12.0, &garbled, &cfg), "{garbled:?}");
+        assert!(!is_confident(2.0, &garbled, &cfg), "noise-level OCR confidence");
+        let short = best_matches(&c, "Bolf");
+        assert!(!is_confident(12.0, &short, &Confidence { min_score: 2.0, ..cfg }), "too short {short:?}");
+        let off = Confidence { loose_score: 0.0, ..cfg };
+        assert!(!is_confident(12.0, &garbled, &off));
     }
 }

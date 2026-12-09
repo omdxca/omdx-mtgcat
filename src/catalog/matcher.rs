@@ -41,11 +41,72 @@ fn similarity(a: &str, b: &str) -> f32 {
     1.0 - damerau_levenshtein(a, b) as f32 / m as f32
 }
 
+/// Letter pairs OCR mixes up in card-title fonts (the old stylised "E" reads as
+/// G, Q or @; c/e/t lose their small strokes). Swapping one for the other costs
+/// half an edit.
+const OCR_PAIRS: [(char, char); 7] = [('c', 'e'), ('c', 't'), ('e', 'g'), ('e', 'q'), ('i', 'l'), ('f', 't'), ('u', 'v')];
+
+fn sub_cost(x: char, y: char) -> f32 {
+    if x == y {
+        0.0
+    } else if OCR_PAIRS.iter().any(|&(p, q)| (p == x && q == y) || (p == y && q == x)) {
+        0.5
+    } else {
+        1.0
+    }
+}
+
+/// Damerau-Levenshtein (optimal string alignment) with cheaper OCR confusions.
+/// Three rolling rows; called for every catalog name, so no allocation per call.
+fn ocr_distance(a: &str, b: &str) -> f32 {
+    thread_local! {
+        static BUF: std::cell::RefCell<(Vec<char>, Vec<char>, Vec<f32>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+    }
+    BUF.with(|buf| {
+        let (ac, bc, rows) = &mut *buf.borrow_mut();
+        ac.clear();
+        ac.extend(a.chars());
+        bc.clear();
+        bc.extend(b.chars());
+        let (n, m) = (ac.len(), bc.len());
+        let w = m + 1;
+        rows.clear();
+        rows.resize(3 * w, 0.0);
+        // rows: [i-2 | i-1 | i] by index (i % 3)
+        for j in 0..=m {
+            rows[j] = j as f32;
+        }
+        for i in 1..=n {
+            let (cur, prev, prev2) = ((i % 3) * w, ((i - 1) % 3) * w, ((i + 1) % 3) * w);
+            rows[cur] = i as f32;
+            for j in 1..=m {
+                let mut v = (rows[prev + j] + 1.0).min(rows[cur + j - 1] + 1.0).min(rows[prev + j - 1] + sub_cost(ac[i - 1], bc[j - 1]));
+                if i > 1 && j > 1 && ac[i - 1] == bc[j - 2] && ac[i - 2] == bc[j - 1] {
+                    v = v.min(rows[prev2 + j - 2] + 1.0);
+                }
+                rows[cur + j] = v;
+            }
+        }
+        rows[(n % 3) * w + m]
+    })
+}
+
+fn ocr_similarity(a: &str, b: &str) -> f32 {
+    let m = a.chars().count().max(b.chars().count());
+    if m == 0 {
+        return 0.0;
+    }
+    1.0 - ocr_distance(a, b) / m as f32
+}
+
 /// Score a query against a key. Besides the whole string, allow the query to
 /// carry extra trailing *words* (mana symbols read as letters, a stray type
 /// line fragment) by comparing each shorter word-prefix of the query, with a
 /// penalty per dropped word.
 fn score(query: &str, key: &str, prefix_rule: bool) -> f32 {
+    // OCR text (prefix_rule) gets the confusion-aware distance; a vision model's
+    // answer is held to plain edits.
+    let similarity = if prefix_rule { ocr_similarity } else { similarity };
     let mut full = similarity(query, key);
     // OCR often drops or adds a space ("SolRing"): compare without spaces too.
     if query.matches(' ').count() != key.matches(' ').count() {
@@ -65,7 +126,11 @@ fn score(query: &str, key: &str, prefix_rule: bool) -> f32 {
         if (prefix.len() as f32) < kl as f32 * 0.7 || prefix.len() as f32 > kl as f32 * 1.3 {
             continue;
         }
-        let p = similarity(prefix, key) - 0.08 * dropped as f32 - 0.02;
+        let mut sp = similarity(prefix, key);
+        if prefix.matches(' ').count() != key.matches(' ').count() {
+            sp = sp.max(similarity(&prefix.replace(' ', ""), &key.replace(' ', "")) - 0.01);
+        }
+        let p = sp - 0.08 * dropped as f32 - 0.02;
         best = best.max(p);
     }
     best
@@ -132,6 +197,18 @@ fn match_impl(catalog: &Catalog, raw: &str, prefix_rule: bool) -> MatchResult {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_distance_matches_plain_edits_and_discounts_confusions() {
+        for (a, b) in [("lightning bolt", "lightning colt"), ("fog", "frog"), ("abc", "bac"), ("", "abc"), ("serra angel", "sera angle")] {
+            let plain = damerau_levenshtein(a, b) as f32;
+            let d = ocr_distance(a, b);
+            assert!(d <= plain && d >= plain / 2.0, "{a} {b}: {d} vs {plain}");
+        }
+        assert_eq!(ocr_distance("xyz", "xyz"), 0.0);
+        assert_eq!(ocr_distance("essence", "gssence"), 0.5);
+        assert_eq!(ocr_distance("filter", "filcer"), 0.5);
+    }
     use crate::catalog::CardEntry;
 
     pub fn fixture() -> Catalog {

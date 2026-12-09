@@ -63,3 +63,91 @@ impl Vlm {
         Ok(RawRead { lines: vec![(text.clone(), VLM_CONFIDENCE)], text, confidence: VLM_CONFIDENCE, reader: "vlm", millis: t0.elapsed().as_millis() })
     }
 }
+
+/// One vision-model request in flight at a time, on its own thread, so the
+/// camera loop and tesseract keep running while the model thinks.
+pub struct VlmWorker {
+    tx: std::sync::mpsc::Sender<Job>,
+    rx: std::sync::Mutex<std::sync::mpsc::Receiver<Done>>,
+    busy: bool,
+    pub last_start: Option<Instant>,
+}
+
+pub struct Job {
+    pub strip: RgbImage,
+    /// Caller's tag (card session); returned with the answer.
+    pub tag: u64,
+    pub orient: crate::vision::warp::Orient,
+    pub crop: usize,
+}
+
+pub struct Done {
+    pub tag: u64,
+    pub orient: crate::vision::warp::Orient,
+    pub crop: usize,
+    pub res: std::result::Result<RawRead, String>,
+}
+
+/// Tag of the start-up warm-up request (its answer is dropped).
+pub const WARMUP_TAG: u64 = u64::MAX;
+
+/// Shrink a strip so it is at most `max_w` pixels wide (fewer image tokens, faster).
+pub fn shrink(img: &RgbImage, max_w: u32) -> RgbImage {
+    if max_w == 0 || img.width() <= max_w {
+        return img.clone();
+    }
+    let h = ((img.height() as f32 * max_w as f32 / img.width() as f32).round() as u32).max(1);
+    image::imageops::resize(img, max_w, h, image::imageops::FilterType::Triangle)
+}
+
+impl VlmWorker {
+    /// Start the thread. `warm_up`: send a small request right away so the
+    /// model and the image encoder are loaded before the first card.
+    pub fn spawn(vlm: Vlm, max_w: u32, warm_up: bool) -> VlmWorker {
+        let (tx, jobs) = std::sync::mpsc::channel::<Job>();
+        let (done, rx) = std::sync::mpsc::channel::<Done>();
+        std::thread::spawn(move || {
+            for j in jobs {
+                let res = vlm.read(&shrink(&j.strip, max_w)).map_err(|e| format!("{e:#}"));
+                if done.send(Done { tag: j.tag, orient: j.orient, crop: j.crop, res }).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut w = VlmWorker { tx, rx: std::sync::Mutex::new(rx), busy: false, last_start: None };
+        if warm_up {
+            let strip = RgbImage::from_pixel(max_w.clamp(64, 448), 64, image::Rgb([200, 200, 200]));
+            w.submit(Job { strip, tag: WARMUP_TAG, orient: crate::vision::warp::Orient::Upright, crop: 0 });
+        }
+        w
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn submit(&mut self, j: Job) {
+        if self.tx.send(j).is_ok() {
+            self.busy = true;
+            self.last_start = Some(Instant::now());
+        }
+    }
+
+    /// A finished request, if any (non-blocking, or waiting when `wait`).
+    pub fn poll(&mut self, wait: bool) -> Option<Done> {
+        loop {
+            let rx = self.rx.lock().unwrap();
+            let d = if wait && self.busy { rx.recv().ok() } else { rx.try_recv().ok() };
+            drop(rx);
+            let d = d?;
+            self.busy = false;
+            if d.tag == WARMUP_TAG {
+                if wait {
+                    continue;
+                }
+                return None;
+            }
+            return Some(d);
+        }
+    }
+}

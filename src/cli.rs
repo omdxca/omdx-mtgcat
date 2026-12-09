@@ -118,6 +118,16 @@ pub struct RunArgs {
     /// search for the sharpest position on the card's title and re-search for new cards
     #[arg(long, default_value = "sweep", value_name = "auto|sweep|N")]
     pub focus: crate::focus::FocusMode,
+    /// Remember the last good focus position here and start from it next time
+    /// (default ~/.local/state/mtgcat/focus.tsv); "none" = always search from scratch
+    #[arg(long, value_name = "FILE|none")]
+    pub focus_memory: Option<String>,
+    /// With a remembered focus, fine-tune this far each side of it while reading (0 = no fine-tune)
+    #[arg(long, default_value_t = 10, value_name = "N")]
+    pub focus_tune: i64,
+    /// Sharpness that counts as good enough to keep the remembered focus (below it: full search)
+    #[arg(long, default_value_t = 20.0)]
+    pub focus_min_sharpness: f64,
     /// Exposure: auto (camera default) or N = manual exposure_time_absolute (units of 100 us)
     #[arg(long, default_value = "auto", value_name = "auto|N")]
     pub exposure: String,
@@ -144,9 +154,14 @@ pub struct RunArgs {
     pub endpoint: String,
     #[arg(long, default_value = "qwen2.5-vl-3b-instruct")]
     pub model: String,
-    /// Minimum seconds between vision-model calls
+    /// Minimum seconds between vision-model calls once a name is printed (before that,
+    /// one request follows another while the card is unread)
     #[arg(long, default_value_t = 2.0, value_name = "SECS")]
     pub vlm_interval: f64,
+    /// Shrink the title strip to this width before sending it to the vision model
+    /// (fewer image tokens: faster). 0 = send as is
+    #[arg(long, default_value_t = 448, value_name = "PX")]
+    pub vlm_width: u32,
 
     // --- thresholds ---
     /// Min fuzzy match score (0..1) for a confident read
@@ -155,6 +170,12 @@ pub struct RunArgs {
     /// Min lead of the best name over the best different name
     #[arg(long, default_value_t = 0.06)]
     pub min_margin: f32,
+    /// Looser rule for garbled stylised titles: accept this match score ...
+    #[arg(long, default_value_t = 0.72)]
+    pub loose_score: f32,
+    /// ... when the best name leads the next different name by this much (0 = rule off)
+    #[arg(long, default_value_t = 0.15)]
+    pub loose_margin: f32,
     /// Min tesseract confidence (0..100)
     #[arg(long, default_value_t = 25.0)]
     pub min_ocr_conf: f32,
@@ -171,6 +192,13 @@ pub struct RunArgs {
     /// Confident reads of the same name needed before printing
     #[arg(long, default_value_t = 3)]
     pub votes: u32,
+    /// Print early after this many strong reads (exact real card name with a clear lead,
+    /// from tesseract or the vision model) when no other name was read. 0 = off
+    #[arg(long, default_value_t = 2)]
+    pub fast_votes: u32,
+    /// Lead over the next different name that makes an exact read strong
+    #[arg(long, default_value_t = 0.05)]
+    pub fast_margin: f32,
     /// Extra votes a different name needs over the printed one to correct it
     #[arg(long, default_value_t = 2)]
     pub correction_margin: u32,

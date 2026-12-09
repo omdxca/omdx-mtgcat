@@ -63,7 +63,9 @@ pub struct TitleCrop {
 
 pub const TITLE_CROPS: [TitleCrop; 4] = [
     TitleCrop { rect: TITLE_BOX, scale: 2, psm: 7 },
-    TitleCrop { rect: TITLE_BOX_INNER, scale: 2, psm: 7 },
+    // Block mode and a bigger upscale: old-frame titles (light text on a dark
+    // border, mana symbols on the same line) come out as one line plus junk.
+    TitleCrop { rect: TITLE_BOX_INNER, scale: 3, psm: 6 },
     // Whole top band as a block: tesseract finds the title line itself, which
     // works when the quad is a little off; each line is matched separately.
     TitleCrop { rect: (0.0, 0.0, 0.88, 0.2), scale: 1, psm: 6 },
