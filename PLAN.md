@@ -1,13 +1,13 @@
-# mtgcat v0.0.1 implementation plan
+# mtgcat implementation plan (v0.0.1, v0.0.2)
 
-Status: **v0.0.1 implemented** (2026-12-09). Sections 1 to 14 are the original plan; **section 15 records the approved design changes and what was actually built and measured**, and wins where they differ. Author: omdx-mtgcat agent for Ryan Warren.
+Status: **v0.0.2 implemented on branch `image-match`** (2026-12-09). Sections 1 to 14 are the original v0.0.1 plan; **section 15 records the approved design changes and what was actually built and measured** for v0.0.1, and wins where they differ. **Section 16 is v0.0.2** (picture matching and `--set`). Author: omdx-mtgcat agent for Ryan Warren.
 
 `mtgcat` is a Rust command line tool. It watches a USB camera, detects a Magic: The Gathering card held in front of it, and prints the card's name.
 
 | Version | Scope |
 | --- | --- |
 | v0.0.1 | Card name only (this plan) |
-| v0.0.2 | Also the set (only leave room for it now, see section 11) |
+| v0.0.2 | Picture matching (`--method image|both`) and the set of the matched printing (`--set`), see section 16 |
 
 ## 1. Recommendation in one paragraph
 
@@ -497,3 +497,76 @@ Measured (buzz, release build):
 - `CardIdentity.set` exists; JSON omits it while it's unknown.
 - The full flattened card is kept per read, so the collector line (bottom left) can be cropped later.
 - The art hash used for swaps can later rank printings.
+
+## 16. v0.0.2: picture matching and `--set` (built 2026-12-09, branch `image-match`)
+
+Ryan approved keeping picture matching separate from the title method: `--method text|image|both`, default `text`. A Python prototype (`scratch/image-match-test/`, see its README and `res_*.json`) showed the Scryfall small images (146x204) are enough; v0.0.2 ports it to Rust.
+
+### 16.1 Commands and options
+
+- `mtgcat index build [--bulk unique_artwork|default_cards] [--keypoints N] [-j N]`: reads the fetch script's manifest and images (`~/.local/share/mtgcat/images/<bulk>-small.tsv`, `<bulk>/small/`) and the bulk JSONL (names, oracle ids, faces, illustration ids; art-series cards are skipped because they repeat a real card's art under another name), extracts features on all cores (rayon) with progress, and writes `~/.local/share/mtgcat/art/art-v1.{bin,kp,cards.jsonl,meta.json}` atomically (meta last). Re-runnable. Default `--bulk unique_artwork`; `default_cards` must be asked for because it is about twice the images and index.
+- `mtgcat index info | query IMAGE... | eval [--root DIR]`.
+- Run options: `--method text|image|both`, `--set`, `--shortlist 50`, `--query-keypoints 800`, `--min-inliers 30`, `--inlier-ratio 2` (and a hidden `--match-region` used for experiments).
+- Missing index: `--method image|both` exits 3 with the two setup steps (fetch script, then `mtgcat index build`).
+
+### 16.2 Matcher (`src/art/`)
+
+- `features.rs`: card resized to 146x204; art box (0.10, 0.13)-(0.90, 0.53). 256-bit pHash (16x16 low-frequency DCT block of the 64x64 gray art, median threshold), 256-bit dHash (17x16), 12x4x4 HSV histogram (sqrt, Hellinger), 8x8 Lab thumbnail standardised per channel. Stored quantised: 448 bytes per image. Distance = mean normalised Hamming of both hashes + 0.5 histogram + 0.5 thumbnail ("hash+hist+tiny", the prototype's best coarse score).
+- `keypoints.rs`: grey card upscaled to 292x408, CLAHE (4x4 tiles, clip 2). FAST-9 (own implementation with 3x3 non-max suppression on the FAST score; imageproc's `corners_fast9` has no suppression and returned ~30,000 corners per image) on 2 pyramid levels (1, 1/1.25), ranked by Harris response, capped per 6x8 grid cell, up to 300 per index image and 800 per camera card. 256-bit BRIEF on a 7x7 box-smoothed image, un-steered (cards are warped upright; turned cards are queried turned). Matching: Hamming NN, ratio 0.85, distance <= 128, one query point per index point; RANSAC (400 iterations) on a similarity transform limited to scale 0.6-1.6 and +-25 degrees, 8 px threshold. Score = inliers.
+- Accept: best >= 30 inliers and >= 2x the best candidate of a *different* card (same oracle id = same card, so prints and faces of one card never count as the runner-up). Strong (prints after `--fast-votes`): >= 60 inliers and >= 3x.
+- Orientation: upright, then 180 degrees; mirrored too with `--flip auto` when nothing was accepted.
+- Pipeline: picture attempts are `Attempt`s with an `ArtHit`; they feed the existing voter, corrections, swap detection (unchanged art dHash), `--confirm`, preview overlay and JSON. JSON gains `method`, and `inliers` / `runner_up` for picture matches. `--method both`: picture first; title only when the picture isn't accepted; one cross-check title read after a picture match printed; a confident title naming another card gives a stderr warning and, with `--json`, an `event: disagree` line.
+
+### 16.3 Crate choice
+
+Pure Rust, no new system dependency. `libopencv-dev` is not installed on buzz (only the runtime `libopencv-*410` libraries), so opencv-rust was out without apt. The rust-cv crates (`akaze`, `cv-*`) are pure Rust but slow for 54k images and largely unmaintained; the matcher is small enough to write on top of `image` and `imageproc` (already dependencies), adding only `rayon`. The descriptors are ORB-like (FAST + BRIEF); AKAZE gave wider margins in the prototype but ORB-style was enough here.
+
+### 16.4 Tuning (recorded camera frames, hand corners, 3 glare variants each, 24 queries)
+
+| keypoints stored / settings | accepted | right card inliers (median / min) | worst wrong card (median / max) |
+| --- | --- | --- | --- |
+| 200, ratio 0.8, 5x5 box | 13/24 | 31 / 14 | 7 / 11 |
+| 400 | 21/24 | 58 / 13 | 11 / 19 |
+| 800 | 23/24 | 90 / 28 | 12 / 26 |
+| 300, ratio 0.85, d <= 128, 7x7 box (chosen) | 22/24 | 61 / 16 | 12 / 24 |
+| 400, ratio 0.85, d <= 128 | 23/24 | 64 / 24 | 13 / 21 |
+
+300 keypoints is the size/accuracy compromise (624 MB index; 800 would be 1.6 GB). Using only the art region of the camera card was tried (`--match-region`) and was clearly worse: the frame and text of the exact printing are useful evidence. A shortlist of 100 instead of 50 recovered one glare case and lost a still to a distractor; 50 kept.
+
+### 16.5 Results (`mtgcat index eval`, 54,115 images, 300 keypoints)
+
+Build: 99.6 s wall on 16 threads (1,141 s CPU), 624 MB on disk (bin 25 MB, keypoints 584 MB, cards 15 MB); load 60-90 ms. Prototype: 95 MB float32 coarse features only, ~20 s, re-rank read JPEGs.
+
+| group | n | right card first | accepted | wrong accepted | median ms (coarse + re-rank) |
+| --- | --- | --- | --- | --- | --- |
+| camera, hand corners | 6 | 100% | 100% | 0 | 18 (14 + 4) |
+| camera, mtgcat's own detector | 6 | 100% | 100% | 0 | 17 |
+| camera, 3% corner jitter | 48 | 100% | 100% | 0 | 17 |
+| camera, rotated 3-5 degrees | 24 | 100% | 100% | 0 | 17 |
+| camera, synthetic glare | 48 | 95.8% | 91.7% | 0 | 16 |
+| camera, glare + jitter | 48 | 97.9% | 85.4% | 0 | 16 |
+| Scryfall stills (20 cards) | 20 | 100% | 85% | 0 | 20 |
+| synthetic photo / dark / blur1 / blur2 | 20 each | 100% | 90% | 0 | 18-20 |
+| synthetic glare / mirror / upside | 20 each | 95-100% | 85-90% | 0 | 22-79 (more orientations) |
+| synthetic blur4 | 20 | 95% | 25% | 0 | 54 |
+| no-card crops of desk frames | 24 | - | - | 0 (max 5 inliers) | 27 |
+
+Prototype for comparison (ORB K=200 / AKAZE K=50, cached descriptors, Python): base 100%, jitter 100%, glare 100%, glare+jitter 97.9% right card first; true inliers 31-200, wrong at most 36; re-rank ~50 ms (AKAZE 125-430 ms). Rust: right card first the same or within one case, wrong cards lower (max 24 on camera frames) but fewer true inliers (300 stored keypoints instead of 800), so glare cases are more often "not sure" than in the prototype; never a wrong accept. About 20 ms per orientation vs 40 + 50 ms.
+
+Sequences (file mode, 0.25 s per frame): swaps prints Counterspell, Llanowar Elves, Counterspell in 3.4 s total vs 9.9 s for text; Shivan Dragon (the sample is the FDN printing, whose art the index has only in the 7th Edition frame) gets 39 vs 27 inliers and is not accepted, so `--method image` prints nothing for it and `--method both` falls back to the title and prints it. The fake-Helix correction sequence: picture says Lightning Bolt from the first frame (the art is Bolt's); `both` reports the title disagreement. Placement to print: the second agreeing read, i.e. about one `--read-interval` (0.2 s) plus ~20-40 ms after the card is found; not yet measured live (no card in front of the camera during this work).
+
+### 16.6 `--set`
+
+- Off by default; without it text and JSON output are unchanged except the new `method` / `inliers` / `runner_up` JSON keys.
+- Text: `Strix Serenade (mh3 #71)`; `(mh3 #71?)` when other printings are unknown; `(mh3 #71 or: sld #5, ...)` when ambiguous. JSON: `set`, `collector_number`, `set_exact`, `set_confidence` (`exact` / `ambiguous` / `unknown`), `set_candidates`.
+- Ambiguity: each index entry records its illustration id and the other printings with the same illustration (from `default_cards.jsonl`, either the build source or present next to `unique_artwork.jsonl`). Candidates = the matched print, shortlisted prints of the same illustration within 85% of its inliers, and same-art printings that aren't in the index at all.
+- Tested on a small default_cards index (first 300 rows plus every printing of seven sample cards, 659 images, in scratch/): Counterspell still -> `dsc #114 or: fdc #61, cmr #395` (dsc is right; fdc uses the same image); Shivan Dragon -> `fdn #763` (exact, right); Strix Serenade live -> `pmh3 #71s or: pmh3 #71p, mh3 #71` (stamped promos are pixel-identical at this size).
+- Title reads never get a set. `both`: a title read gets the picture's set when the picture's best match is the same card.
+
+### 16.7 Known limitations (v0.0.2)
+
+- Real camera evaluation covers only two physical cards (Essence Filter, Strix Serenade); the rest is synthetic.
+- Same art in a very different frame, when the index only has the other frame (unique_artwork), may not reach the accept rule (Shivan Dragon FDN vs 7ED). A default_cards index fixes that case.
+- Strong glare and heavy blur (4 px) are mostly reported as not sure.
+- Set detection can't separate prints with identical images (stamped promos, reprints with the same frame); they are reported as ambiguous, not guessed.
+- The index is 624 MB (unique_artwork); default_cards roughly doubles it. Build ~100 s.

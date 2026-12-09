@@ -1,7 +1,8 @@
 # mtgcat
 
 Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints its name.
-v0.0.1 prints names only; set detection is planned for v0.0.2.
+v0.0.2 adds picture matching (`--method image|both`) and, with `--set`, the set and collector number
+of the matched printing. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -118,6 +119,87 @@ On exit (also Ctrl-C and SIGTERM) mtgcat puts focus and exposure back to what th
    each other. Agreement is required so one glitchy frame doesn't count. This catches quick swaps with
    no empty frame in between. A swap is never reported as a correction.
 
+## Picture matching (`--method image`)
+
+Instead of reading the title, mtgcat can recognise the card by its picture: the flattened card is
+compared against a local index of Scryfall's small card images (146x204). It is fast (about 20 ms per
+look against ~54,000 images; a name prints after two agreeing looks, so roughly 0.25 s after a steady
+card is found, estimated from recorded sequences) and doesn't care about stylised or dark titles. The text method stays the default.
+
+One-time setup (about 600 MB of images, 620 MB of index):
+
+```sh
+scripts/fetch-scryfall-images.sh        # one image per artwork -> ~/.local/share/mtgcat/images/
+mtgcat index build                      # ~100 s on 16 threads -> ~/.local/share/mtgcat/art/
+mtgcat index info                       # where it is, size, when built
+```
+
+Then:
+
+```sh
+mtgcat --method image                   # recognise by picture
+mtgcat --method image --set             # "Strix Serenade (mh3 #71)"
+mtgcat --method both                    # picture first, title read when the picture is not conclusive
+mtgcat index query photo.jpg            # show the best candidates for an image
+mtgcat index eval --root .              # accuracy and timing over samples/ (see tests/art-queries.tsv)
+```
+
+How it decides:
+
+1. **Shortlist.** Quick fingerprints of the art (256-bit perceptual and difference hashes, a colour
+   histogram and a standardised 8x8 Lab thumbnail) are compared with all ~54,000 indexed images; the
+   closest 50 (`--shortlist`) go on. About 15 ms.
+2. **Re-rank.** Keypoints (FAST corners with BRIEF descriptors) of the camera card are matched against
+   the stored keypoints of each shortlisted image, and RANSAC counts the matches that agree on one
+   near-identity transform (inliers). About 5 ms. The index stores the keypoints, so no JPEG is decoded
+   while matching.
+3. **Accept** when the best image has at least `--min-inliers` (30) inliers and at least
+   `--inlier-ratio` (2) times the inliers of the best image of a *different* card. Upright and
+   upside-down are tried, mirrored too with `--flip auto`. Accepted matches go through the same voting,
+   corrections and swap detection as title reads; one with twice the inliers needed and three times the
+   runner-up counts as strong (prints after `--fast-votes`).
+
+`--method both` matches the picture first and reads the title (tesseract, vision model) only when the
+picture is not conclusive. After the picture printed a name it reads the title once more; if the title
+names a different card, stderr says `picture and title disagree`, and `--json` adds an
+`{"event":"disagree","image":...,"text":...}` line. Printed names are not changed by that check.
+
+Accuracy on recorded and synthetic frames (`mtgcat index eval`, 54,115 images, 0 wrong cards accepted
+anywhere, 0 accepts on no-card crops): real camera frames 100% right and accepted, also with 3% corner
+jitter and 3 to 5 degree rotation; with synthetic glare 96 to 98% right and 85 to 92% accepted (the rest
+are reported as not confident, never as a wrong card); synthetic photos 95 to 100% right; heavy blur
+(blur4) is the weak spot. Real camera tests so far cover only two cards (Essence Filter, Strix Serenade).
+
+### Set and collector number (`--set`, off by default)
+
+With `--set`, a picture match also gives the printing it matched: text output becomes
+`Strix Serenade (mh3 #71)` and JSON gains `set` (Scryfall set code, lowercase), `collector_number`,
+`set_exact`, `set_confidence` and, when ambiguous, `set_candidates`. Without `--set` the output is the
+same as before. Title reads (`--method text`) never give a set; with `--method both` a title read gets
+the picture's set when the picture named the same card.
+
+The default index has one image per *artwork* (`unique_artwork`), and the same art is often reprinted
+in several sets, so the set can only be as precise as the images:
+
+| `set_confidence` | meaning | text output |
+|---|---|---|
+| `exact` | no other printing has this artwork, or the index told the printings apart | `Name (mh3 #71)` |
+| `ambiguous` | other printings with the same art could be it; all in `set_candidates`, best first | `Name (mh3 #71 or: sld #5, ...)` |
+| `unknown` | the index doesn't know about other printings | `Name (mh3 #71?)` |
+
+To know which printings share an artwork, mtgcat needs Scryfall's `default_cards` bulk file (every
+printing). Two ways:
+
+- `scripts/fetch-scryfall-images.sh -b default_cards` downloads every printing's image (about twice
+  the images), then `mtgcat index build --bulk default_cards` indexes all of them. Prints that share art
+  but differ in frame or border are then often told apart; when their inlier counts are within 15%, the
+  set is reported as ambiguous with all of them as candidates.
+- Or keep the `unique_artwork` index: if `~/.local/share/mtgcat/images/default_cards.jsonl` exists when
+  you run `mtgcat index build`, the other printings of each artwork are recorded, so answers become
+  `exact` or `ambiguous` instead of `unknown`.
+
+`mtgcat index build` uses `unique_artwork` unless you pass `--bulk default_cards`.
+
 ## Vision model (optional)
 
 ```sh
@@ -142,13 +224,15 @@ cards and skipping tokens, art cards and emblems. It refetches at most once a da
 ## Build / install / package
 
 `make build | test | release | install | uninstall | deb | clean`. `make install` installs to `~/.local`
-by default. `make deb` writes `target/debian/mtgcat_0.0.1-1_amd64.deb`, which depends on
-`tesseract-ocr` and `tesseract-ocr-eng`.
+by default. `make deb` writes `target/debian/mtgcat_0.0.2-1_amd64.deb`, which depends on
+`tesseract-ocr` and `tesseract-ocr-eng`. Neither the package nor the repo contains Scryfall data,
+images or the picture index; they are downloaded and built on the machine.
 The Makefile never runs sudo or changes the system.
 
 ## Exit codes
 
-0 ok, 1 error, 2 usage, 3 no card data, 4 camera unavailable, 5 `--timeout` reached.
+0 ok, 1 error, 2 usage, 3 no card data (or no picture index for `--method image|both`), 4 camera
+unavailable, 5 `--timeout` reached.
 
 ## License
 

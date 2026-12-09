@@ -1,4 +1,4 @@
-.TH MTGCAT 1 "December 2026" "mtgcat 0.0.1" "User Commands"
+.TH MTGCAT 1 "December 2026" "mtgcat 0.0.2" "User Commands"
 .SH NAME
 mtgcat \- print the name of the Magic: The Gathering card in front of a USB camera
 .SH SYNOPSIS
@@ -21,6 +21,16 @@ mtgcat \- print the name of the Magic: The Gathering card in front of a USB came
 .B mtgcat vlc
 [\fIVIEWER/READER OPTIONS\fR] [\fB\-\-\fR \fIVLC OPTIONS\fR]
 .br
+.B mtgcat index build
+[\fB\-\-bulk\fR unique_artwork|default_cards] [\fB\-\-keypoints\fR \fIN\fR] [\fB\-j\fR \fIN\fR]
+.br
+.B mtgcat index info
+.br
+.B mtgcat index query
+\fIIMAGE\fR...
+.br
+.B mtgcat index eval
+[\fB\-\-root\fR \fIDIR\fR]
 .SH DESCRIPTION
 Watches a V4L2 camera, finds a card, reads its title with
 .BR tesseract (1)
@@ -29,6 +39,7 @@ Cards can be shown one after another; a card swap starts a new vote.
 A later, better-supported reading of the same card prints a correction.
 Card names come from Scryfall bulk data downloaded by
 .BR "mtgcat data update" .
+With \fB\-\-method image\fR the card is recognised by its picture instead, against a local index of Scryfall card images (see PICTURE MATCHING).
 .SH OPTIONS
 .TP
 .B \-d, \-\-device \fIPATH\fR
@@ -90,6 +101,19 @@ Second confidence rule for garbled stylised titles (defaults 0.72 and 0.15; marg
 .TP
 .B \-\-min\-score, \-\-min\-margin, \-\-min\-ocr\-conf, \-\-min\-sharpness, \-\-vlm\-min\-sharpness, \-\-max\-glare, \-\-votes, \-\-correction\-margin, \-\-absent, \-\-swap\-bits, \-\-read\-interval
 Thresholds; see \fBmtgcat \-\-help\fR for defaults.
+.TP
+.B \-\-method text|image|both
+How cards are recognised (default text). \fBtext\fR reads the title (tesseract, vision model). \fBimage\fR matches the card's picture against the picture index (needs \fBmtgcat index build\fR). \fBboth\fR matches the picture first and reads the title when the picture is not conclusive; after a picture match is printed the title is read once more and a disagreement is reported on stderr (and as an \fB"event":"disagree"\fR line with \fB\-\-json\fR).
+.TP
+.B \-\-set
+Picture matches only: also print the set code and collector number of the matched printing, e.g. \fBStrix Serenade (mh3 #71)\fR. A trailing \fB?\fR means other printings of the same artwork are unknown; \fB(mh3 #71 or: sld #5, ...)\fR lists printings with the same art that could not be told apart. With \fB\-\-json\fR adds \fBset\fR, \fBcollector_number\fR, \fBset_exact\fR, \fBset_confidence\fR (exact, ambiguous, unknown) and \fBset_candidates\fR. Off by default; output without it is unchanged.
+.TP
+.B \-\-shortlist \fIN\fR, \-\-query\-keypoints \fIN\fR, \-\-min\-inliers \fIN\fR, \-\-inlier\-ratio \fIX\fR
+Picture matching: candidates re-ranked (50), keypoints from the camera card (800), and the accept rule: at least N inliers (30) and X times (2) the inliers of the best different card.
+.SH PICTURE MATCHING
+Download the Scryfall small images with \fBscripts/fetch\-scryfall\-images.sh\fR (one per artwork; \fB\-b default_cards\fR for every printing), then run \fBmtgcat index build\fR (add \fB\-\-bulk default_cards\fR for the latter). The index holds hashes, a colour histogram and a thumbnail of each image's art for a quick shortlist, plus keypoint descriptors for re-ranking with RANSAC; matching never decodes images. \fBmtgcat index info\fR shows size and age; \fBmtgcat index query\fR prints the best candidates for image files; \fBmtgcat index eval\fR measures accuracy and speed on the frames in samples/ listed in tests/art\-queries.tsv.
+.PP
+Set answers are only as precise as the images: the default index has one image per artwork, so reprints with the same art cannot be told apart. If default_cards.jsonl is present at build time (or the index is built from default_cards), mtgcat knows which printings share an artwork and marks the set exact or ambiguous instead of unknown.
 .SH CAMERA SUBCOMMAND
 .B mtgcat camera [\-d \fIDEV\fR] [\-\-focus auto|N] [\-\-exposure auto|N]
 without options lists all V4L2 controls with range, default and current value (a replacement for v4l2\-ctl \-l). With options it sets them and leaves them set.
@@ -122,8 +146,12 @@ How long to wait for the preview to answer (default 20).
 .PP
 mpv in kitty runs with \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-no\-audio \-\-vo=kitty \-\-vo\-kitty\-use\-shm=yes (not over ssh) \-\-vo\-kitty\-alt\-screen=yes \-\-really\-quiet. After mpv exits, on every path (quit, Ctrl\-C, crash), mtgcat restores the saved terminal settings, resets kitty images, alternate screen and mouse reporting, and discards pending terminal replies. VLC runs with \-\-network\-caching=100 \-\-live\-caching=100 \-\-no\-one\-instance.
 .SH EXIT STATUS
-0 ok, 1 error, 2 usage, 3 no card data, 4 camera unavailable, 5 timeout.
+0 ok, 1 error, 2 usage, 3 no card data or no picture index, 4 camera unavailable, 5 timeout.
 .SH FILES
 ~/.local/share/mtgcat/names-v1.jsonl, meta.json
+.br
+~/.local/share/mtgcat/images/ (Scryfall images and manifests from the fetch script)
+.br
+~/.local/share/mtgcat/art/art\-v1.* (picture index)
 .br
 ~/.local/state/mtgcat/focus.tsv (remembered focus per camera)

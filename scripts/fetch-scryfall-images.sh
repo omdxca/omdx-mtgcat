@@ -24,7 +24,7 @@ SIZE=small
 OUT="${XDG_DATA_HOME:-$HOME/.local/share}/mtgcat/images"
 JOBS=8
 LIMIT=0
-UA="mtgcat/0.0.1 (ryanw; image fetch script)"
+UA="mtgcat/0.0.2 (ryanw; image fetch script)"
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}"; }
 while getopts "b:s:o:j:n:h" opt; do
