@@ -1,0 +1,167 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Parser, Debug)]
+#[command(name = "mtgcat", version, about = "Print the name of the Magic: The Gathering card in front of a USB camera")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+    #[command(flatten)]
+    pub run: RunArgs,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Watch the camera (or --input) and print card names (default)
+    Run(RunArgs),
+    /// Card-name data (Scryfall oracle_cards)
+    Data {
+        #[command(subcommand)]
+        cmd: DataCmd,
+    },
+    /// Show the best name matches for a piece of text
+    Match {
+        text: String,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// List capture-capable V4L2 devices
+    Devices,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DataCmd {
+    /// Download or refresh the card-name index from Scryfall
+    Update {
+        /// Refetch even if the local copy is fresh
+        #[arg(long)]
+        force: bool,
+        /// Also index tokens
+        #[arg(long)]
+        include_tokens: bool,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Show where the index is and how old it is
+    Status {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderMode {
+    /// tesseract, then the vision model if reachable and the read is not confident
+    Auto,
+    Tesseract,
+    Vlm,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flip {
+    /// Use the image as captured (upright and upside-down are always tried)
+    None,
+    /// Mirror the image left-right (camera or capture path is mirrored)
+    H,
+    /// Mirror top-bottom
+    V,
+    /// Try the normal image first, mirrored versions only when no confident read
+    Auto,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RunArgs {
+    /// Camera device (default: first /dev/v4l/by-id/*-video-index0, else /dev/video0)
+    #[arg(short = 'd', long)]
+    pub device: Option<String>,
+    /// Capture size WxH
+    #[arg(long, default_value = "1920x1080")]
+    pub size: String,
+    /// Pixel format: auto (MJPG, then YUYV), mjpg, yuyv
+    #[arg(long, default_value = "auto")]
+    pub format: String,
+    /// Ignore frames for this long after the camera starts (auto-exposure settling)
+    #[arg(long, default_value_t = 1.0, value_name = "SECS")]
+    pub warmup: f64,
+    /// Read image files instead of the camera. Each file is a separate card
+    /// unless --sequence is given.
+    #[arg(long, value_name = "FILE|DIR")]
+    pub input: Option<PathBuf>,
+    /// Treat --input files as consecutive camera frames (0.25 s apart): voting,
+    /// corrections and swap detection apply as in live mode
+    #[arg(long)]
+    pub sequence: bool,
+    /// Exit after the first card is printed
+    #[arg(long)]
+    pub once: bool,
+    /// Give up after this many seconds (exit 5). 0 = never
+    #[arg(long, default_value_t = 0.0, value_name = "SECS")]
+    pub timeout: f64,
+    /// One JSON object per line (events: card, corrected)
+    #[arg(long)]
+    pub json: bool,
+    /// Also append printed lines to this file (text, or JSONL with --json)
+    #[arg(short = 'o', long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+    /// Ask before printing each card: Enter accepts, r re-reads
+    #[arg(long)]
+    pub confirm: bool,
+    /// Mirror handling
+    #[arg(long, value_enum, default_value_t = Flip::Auto)]
+    pub flip: Flip,
+    #[arg(long, value_enum, default_value_t = ReaderMode::Auto)]
+    pub reader: ReaderMode,
+    /// OpenAI-compatible endpoint of a vision model
+    #[arg(long, default_value = "http://127.0.0.1:8081/v1")]
+    pub endpoint: String,
+    #[arg(long, default_value = "qwen2.5-vl-3b-instruct")]
+    pub model: String,
+    /// Minimum seconds between vision-model calls
+    #[arg(long, default_value_t = 2.0, value_name = "SECS")]
+    pub vlm_interval: f64,
+
+    // --- thresholds ---
+    /// Min fuzzy match score (0..1) for a confident read
+    #[arg(long, default_value_t = 0.85)]
+    pub min_score: f32,
+    /// Min lead of the best name over the best different name
+    #[arg(long, default_value_t = 0.08)]
+    pub min_margin: f32,
+    /// Min tesseract confidence (0..100)
+    #[arg(long, default_value_t = 55.0)]
+    pub min_ocr_conf: f32,
+    /// Min title-strip sharpness (variance of Laplacian)
+    #[arg(long, default_value_t = 60.0)]
+    pub min_sharpness: f32,
+    /// Max fraction of blown-out pixels in the title strip
+    #[arg(long, default_value_t = 0.08)]
+    pub max_glare: f32,
+    /// Confident reads of the same name needed before printing
+    #[arg(long, default_value_t = 3)]
+    pub votes: u32,
+    /// Extra votes a different name needs over the printed one to correct it
+    #[arg(long, default_value_t = 2)]
+    pub correction_margin: u32,
+    /// Seconds without a card before the session ends
+    #[arg(long, default_value_t = 0.8)]
+    pub absent: f64,
+    /// Art-hash bit difference (of 64) that signals a different card
+    #[arg(long, default_value_t = 20)]
+    pub swap_bits: u32,
+    /// Minimum seconds between OCR attempts
+    #[arg(long, default_value_t = 0.2)]
+    pub read_interval: f64,
+
+    /// Card data directory (default ~/.local/share/mtgcat)
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+    /// Save warped cards and title strips here
+    #[arg(long)]
+    pub debug_dir: Option<PathBuf>,
+    /// More logging on stderr (-v reads, -vv every frame)
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    pub verbose: u8,
+    /// Only errors on stderr
+    #[arg(short, long)]
+    pub quiet: bool,
+}
