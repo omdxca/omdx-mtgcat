@@ -1,0 +1,8 @@
+/target/
+# Card data cache (Scryfall data must not be redistributed; it lives in ~/.local/share/mtgcat)
+/data/
+*.jsonl
+*.jsonl.gz
+# Test images (Scryfall card images, live camera frames, synthetic derivatives)
+/samples/
+/debug/
