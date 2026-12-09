@@ -335,6 +335,17 @@ pub struct RunArgs {
     /// else the card's own page); JSON gains `scryfall_uri`
     #[arg(long)]
     pub link: bool,
+    /// Print each card only the first time it is seen: in this run, and (with -o FILE, txt, json,
+    /// yaml or csv) in earlier runs that wrote that file. Key: the card name; with --set, the printing
+    /// (name, set, collector number) when the picture match knows it exactly, else the name. A
+    /// correction is printed even when the corrected-to card was seen before; the wrong name is
+    /// forgotten if only this session printed it. Repeats get no price lookup
+    #[arg(long)]
+    pub unique: bool,
+    /// With --unique: do not load the cards already in the -o file (start this run's list empty;
+    /// the file is still appended to). Without it, use a new file to start fresh
+    #[arg(long, requires = "unique")]
+    pub unique_reset: bool,
     /// Title reader for --method text|both
     #[arg(long, value_enum, default_value_t = ReaderMode::Auto)]
     pub reader: ReaderMode,

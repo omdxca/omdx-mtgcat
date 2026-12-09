@@ -16,6 +16,7 @@ mod preview;
 mod read;
 mod stream;
 mod tracker;
+mod unique;
 mod vision;
 mod vote;
 mod viewer;
@@ -351,6 +352,26 @@ fn real_main() -> Result<i32> {
         eprintln!("mtgcat: --method {}: {}", if run_args.method == cli::Method::Image { "image" } else { "both" }, art::index::missing_help(&data_dir(&run_args.data_dir)));
         return Ok(3);
     }
+    let mut unique = None;
+    if run_args.unique {
+        let mut u = unique::Unique::new(run_args.set);
+        if let (Some(path), false) = (&run_args.output, run_args.unique_reset) {
+            if out_format != format::Format::Html {
+                match u.preload(path, out_format) {
+                    Ok(warnings) => {
+                        for w in warnings {
+                            eprintln!("mtgcat: warning: {w}");
+                        }
+                        if run_args.verbose > 0 {
+                            eprintln!("mtgcat: --unique: {} card(s) already in {}", u.preloaded, path.display());
+                        }
+                    }
+                    Err(e) => eprintln!("mtgcat: warning: --unique: cannot read {}: {e}", path.display()),
+                }
+            }
+        }
+        unique = Some(u);
+    }
     let mut out = output::Output::new(out_format, run_args.output.as_deref())?;
     let started = Instant::now();
     let mut p = pipeline::Pipeline::new(&cat, run_args.clone())?;
@@ -359,7 +380,7 @@ fn real_main() -> Result<i32> {
     }
     let code = if let Some(input) = &run_args.input {
         let mut src = capture::files::FileSource::new(input, 0.25)?;
-        let c = pipeline::run(&mut p, &mut src, &mut out, false);
+        let c = pipeline::run(&mut p, &mut src, &mut out, false, unique.as_mut());
         out.finish();
         let c = c?;
         if !run_args.quiet {
@@ -400,7 +421,7 @@ fn real_main() -> Result<i32> {
             }
             p.preview = Some(hub.clone());
         }
-        let c = pipeline::run(&mut p, &mut src, &mut out, true);
+        let c = pipeline::run(&mut p, &mut src, &mut out, true, unique.as_mut());
         out.finish();
         if let Some(h) = &hub {
             h.shutdown();

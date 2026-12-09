@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`--unique`** (off by default): print each card only the first time it is seen in a run. Key: the card
+  name; with `--set`, the printing (name, set, collector number) when the picture match knows it exactly,
+  else the name. A correction is printed even if the corrected-to card was seen before; the wrong name is
+  forgotten if only that session printed it in this run. Suppressed repeats get no price lookup.
+  With `-o FILE` (txt, json, yaml, csv) the cards already in the file are loaded first (malformed lines
+  are skipped with a warning); html is rewritten each run and not loaded. `--unique-reset` skips loading.
+  `-v` notes suppressed repeats on stderr; `--once` ignores them. `mtgcat mpv|vlc` pass both flags through.
+
 ## 0.0.5 (2026-12-09)
 
 - **`--format txt|json|yaml|html|csv`** (default `txt`); `--json` stays as an alias of `--format json`

@@ -332,6 +332,40 @@ $ mtgcat --format html -o cards.html      # Ctrl-C closes the page
 Camera pixel format: `--pixel-format auto|mjpg|yuyv`. Before v0.0.5 `--format` was this option;
 `--format mjpg|yuyv|auto` still works (with a note on stderr) so old command lines do not break.
 
+## Unique cards (`--unique`, off by default)
+
+`--unique` prints each card only the first time it is seen. Holding the same card up again, or swapping
+back to a card shown earlier, prints nothing:
+
+```
+$ mtgcat --unique            # recorded sequence: Counterspell, Llanowar Elves, Shivan Dragon, Counterspell
+Counterspell
+Llanowar Elves
+Shivan Dragon
+```
+
+- **What counts as the same card.** Without `--set`, the card name. With `--set`, the printing
+  (name, set code, collector number) when the picture match knows it exactly (`set_confidence` `exact`),
+  so two different printings of one card both print. When the set is ambiguous or unknown, or the name
+  came from a title read (which has no set), the name alone is used. A name-only sighting covers every
+  printing of that card: it is a repeat if the name was seen under any printing, and once it is recorded
+  every later sighting of that name is a repeat.
+- **Corrections.** If the name printed for a card is later corrected, the correction is printed even when
+  the corrected-to card was already seen, so the record of what is on the table stays right. The
+  corrected-to card counts as seen. The wrong name is forgotten when only that one card session printed
+  it in this run (not when it came from the `-o` file), so it prints if it really shows up later. If the
+  session's first name was itself a suppressed repeat, a correction is printed only when the corrected-to
+  card is new.
+- **Prices.** A suppressed repeat gets no price lookup and no price line (this saves Scryfall requests).
+- **Across runs.** With `-o FILE` in txt, json, yaml or csv, the cards already in the file are loaded at
+  start, so a list built over several runs stays unique. Lines that cannot be parsed are skipped with a
+  warning on stderr. Every card line in the file counts, also a name that a later correction replaced.
+  An html `-o` file is rewritten each run, so it is not loaded. `--unique-reset` does not load the file;
+  otherwise start fresh with a new file.
+- `-v` notes each suppressed repeat on stderr: `mtgcat: --unique: Counterspell already seen (session 4), not printed`.
+  With `--once`, a suppressed repeat does not end the run.
+- `mtgcat mpv` and `mtgcat vlc` pass `--unique` and `--unique-reset` to their reader.
+
 ## Vision model (optional)
 
 ```sh

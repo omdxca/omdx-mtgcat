@@ -20,6 +20,7 @@ use crate::vision::quality::{self, QualityConfig, Reject};
 use crate::vision::warp::{self, Orient, ART_BOX, TITLE_CROPS};
 use crate::vision::{hash, Quad};
 use crate::vote::VoteConfig;
+use crate::unique::{key_of, Decision, Unique};
 use anyhow::Result;
 use image::RgbImage;
 use std::io::BufRead;
@@ -612,9 +613,29 @@ fn price_lookup(a: &RunArgs, id: &CardIdentity, att: &Attempt) -> price::Lookup 
     price::lookup_for(&id.name, print)
 }
 
-pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool) -> Result<i32> {
+/// `--unique`: true when this card or corrected event is a repeat and must not be written
+/// (nor priced). `previous` is set for corrections.
+fn suppressed(unique: Option<&mut Unique>, rec: &Record, previous: Option<&str>, verbose: u8) -> bool {
+    let Some(u) = unique else { return false };
+    let key = key_of(&rec.id.name, u.by_set(), rec.set);
+    let d = match previous {
+        Some(prev) => u.corrected(key.clone(), prev),
+        None => u.card(key.clone()),
+    };
+    if d == Decision::Suppress {
+        if verbose >= 1 {
+            let what = if previous.is_some() { format!("{} (corrected)", rec.id.name) } else { rec.id.name.clone() };
+            let set = rec.set.filter(|_| u.by_set()).map_or(String::new(), |s| s.suffix());
+            eprintln!("mtgcat: --unique: {what}{set} already seen (session {}), not printed", rec.session);
+        }
+        return true;
+    }
+    false
+}
+
+pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, unique: Option<&mut Unique>) -> Result<i32> {
     let mut prices = p.args.price.then(|| PriceCtx::new(&p.args));
-    let r = run_loop(p, src, out, live, &mut prices);
+    let r = run_loop(p, src, out, live, &mut prices, unique);
     // Prices still on their way arrive after the last card (also after Ctrl-C, briefly).
     if let Some(pc) = prices.as_mut() {
         let _ = pc.drain(out);
@@ -622,7 +643,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
     r
 }
 
-fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, prices: &mut Option<PriceCtx>) -> Result<i32> {
+fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, prices: &mut Option<PriceCtx>, mut unique: Option<&mut Unique>) -> Result<i32> {
     let a = p.args.clone();
     let per_file = !live && !a.sequence;
     let tcfg = TrackConfig { absent_secs: a.absent, swap_bits: a.swap_bits, ..Default::default() };
@@ -681,6 +702,9 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
         p.stats.frames += 1;
         if per_file {
             stream = CardStream::new(tcfg, vcfg);
+            if let Some(u) = unique.as_deref_mut() {
+                u.new_session();
+            }
             last_read = f64::NEG_INFINITY;
         }
         let quad = p.locate(&img, per_file);
@@ -742,6 +766,9 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             }
         }
         if matches!(ev, Some(StreamEvent::Session { .. } | StreamEvent::Gone { .. })) {
+            if let Some(u) = unique.as_deref_mut() {
+                u.new_session();
+            }
             crosschecked = false;
             seen = (None, None);
         }
@@ -860,17 +887,23 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             let Some(ev) = ev else { continue };
             let source = (!live).then_some(label.as_str());
             let accepted = |name: &str| !a.confirm || confirm(name);
+            let mut repeat = false;
             match ev {
                 StreamEvent::Card { session, id, votes } => {
                     if !accepted(&id.name) {
                         stream.voter.reset();
                         continue;
                     }
-                    p.stats.printed += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
-                    out.emit(&record("card", &id, None, &att, votes, session, source, a.set, link.clone()))?;
+                    let rec = record("card", &id, None, &att, votes, session, source, a.set, link.clone());
+                    repeat = suppressed(unique.as_deref_mut(), &rec, None, a.verbose);
+                    if repeat {
+                        continue;
+                    }
+                    p.stats.printed += 1;
+                    out.emit(&rec)?;
                     if let Some(pc) = prices.as_mut() {
                         pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string) });
                     }
@@ -880,18 +913,23 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                         stream.voter.reset();
                         continue;
                     }
-                    p.stats.corrected += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
-                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, link.clone()))?;
+                    let rec = record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, link.clone());
+                    repeat = suppressed(unique.as_deref_mut(), &rec, Some(&previous), a.verbose);
+                    if repeat {
+                        continue;
+                    }
+                    p.stats.corrected += 1;
+                    out.emit(&rec)?;
                     if let Some(pc) = prices.as_mut() {
                         pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string) });
                     }
                 }
                 _ => {}
             }
-            if a.once {
+            if a.once && !repeat {
                 return Ok(0);
             }
         }
