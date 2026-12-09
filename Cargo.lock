@@ -922,6 +922,7 @@ dependencies = [
  "font8x8",
  "image",
  "imageproc",
+ "libc",
  "serde",
  "serde_json",
  "strsim",

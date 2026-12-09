@@ -10,6 +10,7 @@ mod stream;
 mod tracker;
 mod vision;
 mod vote;
+mod viewer;
 
 use anyhow::Result;
 use clap::Parser;
@@ -85,6 +86,8 @@ fn parse_size(s: &str) -> (u32, u32) {
 }
 
 fn real_main() -> Result<i32> {
+    // `mtgcat mpv|vlc ... -- ...`: clap drops the `--` inside trailing arguments, so remember it.
+    viewer::note_separator(std::env::args_os().skip(1));
     let cli = Cli::parse();
     let run_args = match cli.command {
         Some(Command::Data { cmd: DataCmd::Update { force, include_tokens, data_dir: d } }) => {
@@ -145,6 +148,8 @@ fn real_main() -> Result<i32> {
             }
             return Ok(0);
         }
+        Some(Command::Mpv(v)) => return Ok(viewer::run(viewer::Player::Mpv, v)),
+        Some(Command::Vlc(v)) => return Ok(viewer::run(viewer::Player::Vlc, v)),
         Some(Command::Run(r)) => r,
         None => cli.run,
     };

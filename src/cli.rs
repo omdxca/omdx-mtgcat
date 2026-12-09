@@ -27,6 +27,10 @@ pub enum Command {
     },
     /// List capture-capable V4L2 devices
     Devices,
+    /// Show the camera preview in mpv, in kitty (kitty graphics) or in a window, and leave the terminal clean
+    Mpv(ViewerArgs),
+    /// Show the camera preview in VLC
+    Vlc(ViewerArgs),
     /// Show the camera's controls and current values; optionally set focus/exposure and leave them
     Camera {
         #[arg(short, long)]
@@ -224,4 +228,39 @@ pub struct RunArgs {
     /// Only errors on stderr
     #[arg(short, long)]
     pub quiet: bool,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MpvVo {
+    /// kitty graphics when running inside kitty ($KITTY_WINDOW_ID or TERM=*kitty*), else a normal window
+    Auto,
+    /// Draw in the terminal with the kitty graphics protocol
+    Kitty,
+    /// Normal mpv window (gpu)
+    Window,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamesMode {
+    /// Live, except when mpv draws in this terminal (then on exit, after the terminal is restored)
+    Auto,
+    /// Pass card names to stdout as they are printed
+    Live,
+    /// Hold card names back and print them on stdout after the player exits
+    After,
+}
+
+/// `mtgcat mpv [OPTIONS] [READER_OPTIONS] [-- PLAYER_OPTIONS]` and the same for `vlc`.
+/// Everything after the subcommand is collected here and sorted by viewer::split_args: viewer
+/// options (--preview, --vo, --names, --cvlc, --wait), reader options for the preview reader that
+/// is started when no preview is running (--focus, -d, -o, --json, ...), and after `--` the
+/// player's own options.
+#[derive(Args, Debug)]
+pub struct ViewerArgs {
+    /// Viewer options: --preview ADDR (default 127.0.0.1:8090), --vo auto|kitty|window (mpv),
+    /// --names auto|live|after, --cvlc (vlc), --wait SECS.
+    /// Reader options for the preview reader started when no preview is running: --focus, -d,
+    /// -o FILE, --json, ... After `--`: options passed to mpv or VLC unchanged.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "READER_OPTIONS [-- PLAYER_OPTIONS]")]
+    pub rest: Vec<String>,
 }
