@@ -1,0 +1,97 @@
+//! Perspective-correct the card and cut out the regions we read.
+
+use super::Quad;
+use image::{imageops, GrayImage, Luma, RgbImage};
+use imageproc::geometric_transformations::{warp_into, Border, Interpolation, Projection};
+
+pub const CARD_W: u32 = 630;
+pub const CARD_H: u32 = 880;
+
+/// Warp the quad to a flat 630x880 card (10 px per mm).
+pub fn warp_card(frame: &RgbImage, q: &Quad) -> Option<RgbImage> {
+    let to = [(0.0, 0.0), (CARD_W as f32, 0.0), (CARD_W as f32, CARD_H as f32), (0.0, CARD_H as f32)];
+    // Forward map frame quad -> flat card; warp_into inverts it per output pixel.
+    let p = Projection::from_control_points(*q, to)?;
+    let mut out = RgbImage::new(CARD_W, CARD_H);
+    warp_into(frame, p, Interpolation::Bilinear, Border::Constant(image::Rgb([0, 0, 0])), &mut out);
+    Some(out)
+}
+
+/// How the warped card is oriented before cropping the title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orient {
+    Upright,
+    Rot180,
+    MirrorH,
+    MirrorV,
+}
+
+impl Orient {
+    pub fn apply(self, card: &RgbImage) -> RgbImage {
+        match self {
+            Orient::Upright => card.clone(),
+            Orient::Rot180 => imageops::rotate180(card),
+            Orient::MirrorH => imageops::flip_horizontal(card),
+            Orient::MirrorV => imageops::flip_vertical(card),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Orient::Upright => "upright",
+            Orient::Rot180 => "rot180",
+            Orient::MirrorH => "mirror-h",
+            Orient::MirrorV => "mirror-v",
+        }
+    }
+}
+
+/// Title strip region as fractions of the card (x0, y0, x1, y1). Wide enough
+/// to tolerate the quad landing on the outer border or the inner frame.
+pub const TITLE_BOX: (f32, f32, f32, f32) = (0.045, 0.035, 0.80, 0.105);
+/// Art box, used for the swap hash (and later for v0.0.2 art matching).
+pub const ART_BOX: (f32, f32, f32, f32) = (0.10, 0.13, 0.90, 0.53);
+
+pub fn crop_frac(img: &RgbImage, b: (f32, f32, f32, f32)) -> RgbImage {
+    let (w, h) = img.dimensions();
+    let x0 = (b.0 * w as f32) as u32;
+    let y0 = (b.1 * h as f32) as u32;
+    let x1 = ((b.2 * w as f32) as u32).min(w);
+    let y1 = ((b.3 * h as f32) as u32).min(h);
+    imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image()
+}
+
+/// Gray title strip ready for OCR: upscaled so text is ~40-50 px tall, contrast
+/// stretched, dark text on light background (inverted if the strip is dark).
+pub fn prepare_title(card: &RgbImage) -> GrayImage {
+    let strip = crop_frac(card, TITLE_BOX);
+    let g = imageops::grayscale(&strip);
+    let g = imageops::resize(&g, g.width() * 2, g.height() * 2, imageops::FilterType::CatmullRom);
+    let mut hist = [0u32; 256];
+    for p in g.pixels() {
+        hist[p.0[0] as usize] += 1;
+    }
+    let n = (g.width() * g.height()) as f32;
+    let pct = |f: f32| {
+        let mut acc = 0u32;
+        for (i, c) in hist.iter().enumerate() {
+            acc += c;
+            if acc as f32 >= f * n {
+                return i as f32;
+            }
+        }
+        255.0
+    };
+    let (lo, hi) = (pct(0.02), pct(0.98));
+    let span = (hi - lo).max(1.0);
+    let median = pct(0.5);
+    let invert = median < (lo + hi) / 2.0 - 10.0;
+    let mut out = GrayImage::new(g.width(), g.height());
+    for (x, y, p) in g.enumerate_pixels() {
+        let mut v = ((p.0[0] as f32 - lo) / span * 255.0).clamp(0.0, 255.0);
+        if invert {
+            v = 255.0 - v;
+        }
+        out.put_pixel(x, y, Luma([v as u8]));
+    }
+    out
+}
