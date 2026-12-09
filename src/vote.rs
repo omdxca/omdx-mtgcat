@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Voting over confident reads of ONE physical card (one session).
 //!
 //! - Only reads that passed the sharpness gate and the confidence rule are fed in.

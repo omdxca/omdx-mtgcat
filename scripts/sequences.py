@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ryan Warren
+# See LICENSE and NOTICE for details.
+
 """Build --sequence test folders (frames 0.25 s apart) from synthetic/scan images."""
 import os, shutil, sys
 from PIL import Image, ImageDraw, ImageFont

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Scryfall bulk download (`mtgcat data update`).
 //!
 //! Follows https://scryfall.com/docs/api: identifying User-Agent, an Accept

@@ -13,3 +13,5 @@
 /*.out
 /*.err
 /debug*/
+# Python bytecode caches
+__pycache__/

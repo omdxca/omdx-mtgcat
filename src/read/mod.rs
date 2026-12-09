@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Title readers: tesseract (primary, local process) and an optional vision
 //! LLM behind an OpenAI-compatible endpoint (fallback).
 

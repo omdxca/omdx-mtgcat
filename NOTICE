@@ -1,0 +1,32 @@
+mtgcat (part of OMDX)
+Copyright (C) 2026 Ryan Warren
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License, version 3, as
+published by the Free Software Foundation. The full license text is in
+the file LICENSE distributed with this program.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero
+General Public License for more details.
+
+If you modify this program and let users interact with it over a
+network, section 13 of the license requires you to offer those users
+the complete corresponding source code of your version.
+
+Additional term under AGPLv3 section 7(b):
+All copies and derivative works must preserve this NOTICE file and the
+author attribution "Ryan Warren" in the source code, and in any "About",
+credits, or legal notices display the work provides. Modified versions
+must be marked as changed and must not claim to be the original work
+by Ryan Warren.
+
+Third-party components:
+- Card names are read from Scryfall bulk data, which is downloaded at
+  runtime and is not covered by this license or distributed with this
+  program.
+- Text recognition uses Tesseract OCR (Apache License 2.0), which is
+  installed separately.
+- Rust crate dependencies are listed in Cargo.lock, each under its own
+  license.

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Image side of the pipeline: card detection, perspective warp, title crop,
 //! quality gating (sharpness, glare, brightness) and appearance hashing.
 

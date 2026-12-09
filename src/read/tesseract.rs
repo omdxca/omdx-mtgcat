@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Runs the `tesseract` CLI on a PNG of the title strip (single line mode)
 //! and parses its TSV output for text and confidence. Uses the program from
 //! the `tesseract-ocr` package; no libtesseract headers needed at build time.

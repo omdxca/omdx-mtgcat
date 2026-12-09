@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Card-name catalog: an offline index of canonical English card names built
 //! from Scryfall's `oracle_cards` bulk file, plus the fuzzy matcher.
 

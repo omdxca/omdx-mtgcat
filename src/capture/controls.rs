@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Camera controls (focus, exposure, ...) through V4L2, from Rust, so
 //! `v4l2-ctl` is not needed. Controls can be changed while the capture
 //! stream runs (they use their own file handle). Everything mtgcat changes is

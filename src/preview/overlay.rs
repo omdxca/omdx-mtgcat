@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Annotations drawn on preview frames: the detected card outline coloured by
 //! state, the title-strip box, the current guess with its vote count and the
 //! last printed name. Pure drawing code (8x8 bitmap font from `font8x8`, own

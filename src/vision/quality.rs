@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Sharpness and exposure gate for the title strip. Frames that fail are never
 //! sent to OCR (so a blurry frame can't produce a confident wrong read).
 

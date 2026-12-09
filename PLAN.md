@@ -303,7 +303,7 @@ Open questions for Ryan
 2. OK to add `ryanw` to the `video` group and install `v4l-utils` when we get to hardware testing (these are manual steps, not Makefile steps)?
 3. English cards only for v0.0.1, correct?
 4. Is `~/.local/share/mtgcat` fine for the card-name cache?
-5. Maintainer string for the `.deb`: `Ryan W <ryanw@buzz>` (what the omdx packages use), or another?
+5. Maintainer string for the `.deb`: `Ryan Warren <ryanw@buzz>` (what the omdx packages use), or another?
 6. Should the VLM fallback target port 8081 (leave `qwen3-8b` on 8080) or should we switch the running server?
 7. Do you want the tool to also keep a log or counter of cards seen (collection tally)? Assumed not for v0.0.1.
 

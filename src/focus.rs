@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Focus control. The C920's continuous autofocus tends to focus on the
 //! background when a card is held 15 cm from the lens, which leaves the title
 //! blurry. `Sweeper` is the pure search logic (no camera, no clock: it is fed

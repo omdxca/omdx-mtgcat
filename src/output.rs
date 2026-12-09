@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! stdout (and optional --output file) printer. One line per event, flushed
 //! immediately so pipes (`| tee`, `| while read`) see each card as it happens.
 

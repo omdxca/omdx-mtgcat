@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Live preview: serves the camera frames mtgcat captures, with an overlay,
 //! as MJPEG over HTTP (multipart/x-mixed-replace) so another program (mpv,
 //! VLC, ffplay, a browser) can watch while mtgcat owns /dev/video0.

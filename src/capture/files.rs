@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 use super::{Frame, FrameSource};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};

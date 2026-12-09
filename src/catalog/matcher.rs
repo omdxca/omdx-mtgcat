@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Fuzzy matching of a noisy OCR string to a canonical card name.
 //!
 //! Score is a normalized Damerau-Levenshtein similarity (1.0 = identical) on

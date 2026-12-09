@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! 64-bit difference hash (dHash) of the art box: cheap, robust to small
 //! lighting changes, changes a lot when a different card is shown.
 

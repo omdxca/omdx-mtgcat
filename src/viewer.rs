@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! `mtgcat mpv` and `mtgcat vlc`: show the preview stream in a player.
 //!
 //! If nothing serves the preview port, a preview reader (`mtgcat --preview ADDR ...`) is started

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Optional fallback: ask a local vision model (OpenAI-compatible
 //! /v1/chat/completions, e.g. `models serve qwen2.5-vl-3b-instruct --port 8081`)
 //! to transcribe the title. Its answer goes through the same matcher and

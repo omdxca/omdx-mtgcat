@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Wires source -> detector -> tracker -> quality gate -> reader -> matcher ->
 //! confidence rule -> voter -> output.
 

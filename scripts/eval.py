@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ryan Warren
+# See LICENSE and NOTICE for details.
+
 """Score mtgcat --json output against an expected.tsv (file<TAB>name)."""
 import json, sys
 exp_path, out_path = sys.argv[1], sys.argv[2]

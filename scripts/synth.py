@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ryan Warren
+# See LICENSE and NOTICE for details.
+
 """Make synthetic camera-like test frames from Scryfall card scans.
 
 For each card: paste it with perspective + rotation onto a 1280x720 cluttered

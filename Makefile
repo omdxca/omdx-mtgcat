@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ryan Warren
+# See LICENSE and NOTICE for details.
+
 # mtgcat: build, install and package. Nothing else.
 #
 # This Makefile never edits the system: no sudo, no apt, no usermod, no udev,
@@ -44,7 +48,7 @@ DEB_DIR    := target/debian
 DEB_FILE   := $(DEB_DIR)/$(NAME)_$(VERSION)-$(DEB_REV)_$(DEB_ARCH).deb
 DEB_STAGE  := $(DEB_DIR)/stage
 # Used by the dpkg-deb path only; cargo-deb reads [package.metadata.deb] in Cargo.toml.
-DEB_MAINTAINER ?= Ryan W <ryanw@buzz>
+DEB_MAINTAINER ?= Ryan Warren <ryanw@buzz>
 DEB_DEPENDS    ?= libc6, libgcc-s1, tesseract-ocr, tesseract-ocr-eng
 DEB_DESC       ?= Print the name of the Magic: The Gathering card in front of a USB camera
 
@@ -86,11 +90,14 @@ install: release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local)
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(NAME)
 	test ! -f $(MAN_SRC) || install -Dm644 $(MAN_SRC) $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	test ! -f $(DOC_SRC) || install -Dm644 $(DOC_SRC) $(DESTDIR)$(DOCDIR)/README.md
+	test ! -f LICENSE || install -Dm644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
+	test ! -f NOTICE || install -Dm644 NOTICE $(DESTDIR)$(DOCDIR)/NOTICE
 
 uninstall: ## Remove what `make install` installed (cached card data in the user's data dir is kept)
 	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
 	rm -f $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	rm -f $(DESTDIR)$(DOCDIR)/README.md
+	rm -f $(DESTDIR)$(DOCDIR)/LICENSE $(DESTDIR)$(DOCDIR)/NOTICE
 	-rmdir $(DESTDIR)$(DOCDIR) 2>/dev/null
 
 deb: deb-$(DEB_BACKEND) ## Debian package: target/debian/mtgcat_<version>-1_<arch>.deb

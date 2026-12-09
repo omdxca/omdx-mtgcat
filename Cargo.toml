@@ -3,8 +3,8 @@ name = "mtgcat"
 version = "0.0.1"
 edition = "2021"
 description = "Print the name of the Magic: The Gathering card in front of a USB camera"
-license = "MIT"
-authors = ["Ryan W <ryanw@buzz>"]
+license = "AGPL-3.0-only"
+authors = ["Ryan Warren <ryanw@buzz>"]
 readme = "README.md"
 
 [dependencies]
@@ -38,8 +38,8 @@ strip = true
 opt-level = 2
 
 [package.metadata.deb]
-maintainer = "Ryan W <ryanw@buzz>"
-copyright = "2026, Ryan W <ryanw@buzz>"
+maintainer = "Ryan Warren <ryanw@buzz>"
+copyright = "2026, Ryan Warren <ryanw@buzz>"
 section = "utils"
 priority = "optional"
 depends = "$auto, tesseract-ocr, tesseract-ocr-eng"
@@ -52,4 +52,6 @@ assets = [
     ["target/release/mtgcat", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/mtgcat/README.md", "644"],
     ["man/mtgcat.1", "usr/share/man/man1/mtgcat.1", "644"],
+    ["LICENSE", "usr/share/doc/mtgcat/LICENSE", "644"],
+    ["NOTICE", "usr/share/doc/mtgcat/NOTICE", "644"],
 ]

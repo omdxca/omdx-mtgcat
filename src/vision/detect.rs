@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Find the card's OUTER edge in a frame.
 //!
 //! 1. Candidates: downscale, blur, Canny; quads from contours and from pairs of

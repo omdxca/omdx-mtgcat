@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Text normalization shared by the index and the OCR output.
 
 /// Lowercase, fold accents (Lórien -> lorien, Æther -> aether), turn every

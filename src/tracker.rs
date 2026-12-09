@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Card presence and swap detection: decides when a new card session starts.
 //!
 //! A session ends when no card has been seen for `absent_secs`, or when the

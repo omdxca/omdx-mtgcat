@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Pure per-frame state machine combining the tracker (which physical card is
 //! in view) and the voter (what its name is). No I/O, so it is unit tested with
 //! scripted frame sequences.

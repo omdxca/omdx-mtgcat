@@ -149,3 +149,15 @@ The Makefile never runs sudo or changes the system.
 ## Exit codes
 
 0 ok, 1 error, 2 usage, 3 no card data, 4 camera unavailable, 5 `--timeout` reached.
+
+## License
+
+mtgcat is free software licensed under the **GNU Affero General Public License, version 3 only**
+(`AGPL-3.0-only`). The full license text is in [LICENSE](LICENSE).
+
+[NOTICE](NOTICE) has the copyright notice (Copyright (C) 2026 Ryan Warren) and an additional term
+under AGPLv3 section 7(b). It requires all copies and derivative works to keep NOTICE and the
+author attribution "Ryan Warren" in the source code and in any "About", credits or legal notices the
+program shows. Modified versions must be marked as changed and must not claim to be the original
+work by Ryan Warren. NOTICE also notes that if you modify the program and let users interact with it
+over a network, section 13 requires you to offer those users the corresponding source.

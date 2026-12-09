@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! V4L2 camera capture through the `v4l` crate (kernel ioctls + mmap only; no
 //! libv4l needed). A background thread keeps only the newest frame so slow
 //! OCR never works on stale images.

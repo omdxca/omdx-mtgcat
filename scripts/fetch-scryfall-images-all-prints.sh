@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ryan Warren
+# See LICENSE and NOTICE for details.
+
 # Download Scryfall images for every English printing (bulk "default_cards",
 # ~110k prints across all sets) instead of one image per artwork.
 #

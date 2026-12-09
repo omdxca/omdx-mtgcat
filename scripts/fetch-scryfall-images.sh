@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ryan Warren
+# See LICENSE and NOTICE for details.
+
 # Download Scryfall card images for mtgcat's picture matching.
 #
 # Uses Scryfall's bulk data (one file listing every card) instead of
