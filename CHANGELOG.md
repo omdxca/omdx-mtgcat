@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.5 (2026-12-09)
+
+- **`--format txt|json|yaml|html|csv`** (default `txt`); `--json` stays as an alias of `--format json`
+  (JSONL unchanged). The format applies to stdout and `-o FILE` and to every event (card, corrected, price,
+  disagree, timeout). yaml: a stream of `---` documents. csv: header row plus one row per event, 35 fixed
+  columns, RFC 4180 quoting, ISO 8601 UTC `time`. html: a self-contained page, header first, one row per
+  event, closed on a clean exit (end of input, `--once`, `--timeout`, SIGINT, SIGTERM); an html `-o` file is
+  rewritten instead of appended; a csv file keeps one header.
+- **Changed:** the camera pixel format option is now `--pixel-format auto|mjpg|yuyv`. `--format mjpg|yuyv|auto`
+  still works, with a note on stderr.
+- `mtgcat mpv|vlc` pass `--format`, `--link`, `--price` to their reader (tests added).
+- JSON `score` and `ocr_conf` are rounded numbers as before (kept from f32 widening in the new writers).
+- Fix: the viewer's preview probe sometimes failed its own test (`probe_recognises_mtgcat_other_and_closed`):
+  a server that answers and closes early made the probe give up before reading; it now reads the answer.
+
 ## 0.0.4 (2026-12-09)
 
 - **`--price`** (off by default): look up the card on the Scryfall API and print the price on its own

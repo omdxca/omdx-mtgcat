@@ -214,6 +214,32 @@ pub enum Flip {
     Auto,
 }
 
+impl RunArgs {
+    /// The output format from --format / --json; a legacy `--format mjpg|yuyv|auto` is moved to
+    /// `pixel_format` (returning a note for stderr).
+    pub fn resolve_format(&mut self) -> Result<(crate::format::Format, Option<String>), String> {
+        use crate::format::Format;
+        let mut note = None;
+        let mut chosen = None;
+        if let Some(f) = self.format.clone() {
+            match Format::parse(&f) {
+                Some(x) => chosen = Some(x),
+                None if matches!(f.as_str(), "auto" | "mjpg" | "yuyv") => {
+                    note = Some(format!("--format {f} chooses the camera pixel format; that is now --pixel-format {f} (--format is the output format: {})", Format::NAMES));
+                    self.pixel_format = f;
+                }
+                None => return Err(format!("--format {f}: expected {}", Format::NAMES)),
+            }
+        }
+        match (chosen, self.json) {
+            (Some(f), true) if f != Format::Json => Err(format!("--json means --format json; it cannot be combined with --format {}", self.format.as_deref().unwrap_or(""))),
+            (Some(f), _) => Ok((f, note)),
+            (None, true) => Ok((Format::Json, note)),
+            (None, false) => Ok((Format::Txt, note)),
+        }
+    }
+}
+
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
     /// Camera device (default: first /dev/v4l/by-id/*-video-index0, else /dev/video0)
@@ -222,9 +248,15 @@ pub struct RunArgs {
     /// Capture size WxH
     #[arg(long, default_value = "1920x1080")]
     pub size: String,
-    /// Pixel format: auto (MJPG, then YUYV), mjpg, yuyv
-    #[arg(long, default_value = "auto")]
-    pub format: String,
+    /// Camera pixel format: auto (MJPG, then YUYV), mjpg, yuyv
+    #[arg(long, default_value = "auto", value_name = "auto|mjpg|yuyv")]
+    pub pixel_format: String,
+    /// Output format: txt (default), json (one object per line), yaml (documents separated by ---),
+    /// html (a self-contained page, one table row per event, closed on a clean exit) or csv (header row,
+    /// one row per event). Applies to stdout and -o FILE. (Until v0.0.4 this flag chose the camera
+    /// pixel format; --format mjpg|yuyv|auto still works as --pixel-format, with a note)
+    #[arg(long, value_name = "txt|json|yaml|html|csv")]
+    pub format: Option<String>,
     /// Ignore frames for this long after the camera starts (auto-exposure settling)
     #[arg(long, default_value_t = 1.0, value_name = "SECS")]
     pub warmup: f64,
@@ -242,10 +274,11 @@ pub struct RunArgs {
     /// Give up after this many seconds (exit 5). 0 = never
     #[arg(long, default_value_t = 0.0, value_name = "SECS")]
     pub timeout: f64,
-    /// One JSON object per line (events: card, corrected)
+    /// Same as --format json: one JSON object per line (events: card, corrected, price, ...)
     #[arg(long)]
     pub json: bool,
-    /// Also append printed lines to this file (text, or JSONL with --json)
+    /// Also write the output to this file, in the --format (txt, json, yaml and csv append; an html
+    /// page is rewritten)
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<PathBuf>,
     /// Focus: auto = camera's continuous autofocus; N = fixed focus_absolute; sweep = autofocus off,
@@ -416,3 +449,42 @@ pub struct ViewerArgs {
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "READER_OPTIONS [-- PLAYER_OPTIONS]")]
     pub rest: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::Format;
+
+    fn run(args: &[&str]) -> RunArgs {
+        let mut v = vec!["mtgcat"];
+        v.extend(args);
+        Cli::parse_from(v).run
+    }
+
+    #[test]
+    fn output_format_choices() {
+        assert_eq!(run(&[]).resolve_format().unwrap().0, Format::Txt);
+        assert_eq!(run(&["--json"]).resolve_format().unwrap().0, Format::Json);
+        assert_eq!(run(&["--format", "json"]).resolve_format().unwrap().0, Format::Json);
+        assert_eq!(run(&["--format", "yaml"]).resolve_format().unwrap().0, Format::Yaml);
+        assert_eq!(run(&["--format", "HTML"]).resolve_format().unwrap().0, Format::Html);
+        assert_eq!(run(&["--format", "csv", "--link", "--price"]).resolve_format().unwrap().0, Format::Csv);
+        assert_eq!(run(&["--json", "--format", "json"]).resolve_format().unwrap().0, Format::Json);
+        assert!(run(&["--json", "--format", "csv"]).resolve_format().is_err());
+        assert!(run(&["--format", "xml"]).resolve_format().unwrap_err().contains("txt, json, yaml, html or csv"));
+    }
+
+    #[test]
+    fn old_pixel_format_values_still_work() {
+        let mut a = run(&["--format", "yuyv"]);
+        let (f, note) = a.resolve_format().unwrap();
+        assert_eq!(f, Format::Txt);
+        assert_eq!(a.pixel_format, "yuyv");
+        assert!(note.unwrap().contains("--pixel-format yuyv"));
+        let mut a = run(&["--pixel-format", "mjpg", "--format", "csv"]);
+        assert_eq!(a.resolve_format().unwrap().0, Format::Csv);
+        assert_eq!(a.pixel_format, "mjpg");
+        assert_eq!(run(&[]).pixel_format, "auto");
+    }
+}
+

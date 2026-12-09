@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
+//! Output formats (`--format txt|json|yaml|html|csv`).
+//!
+//! Every event (card, corrected, price, disagree, timeout) is first a JSON object (an insertion
+//! ordered map); the writers here turn it into one chunk of output:
+//!
+//! - json: one compact object per line (JSONL);
+//! - yaml: one document per event, each starting with `---`;
+//! - csv: one row per event under a header with fixed columns (RFC 4180 quoting);
+//! - html: one `<tr>` per event inside a page whose header is written first and whose end is
+//!   written by [`footer`] when the run ends cleanly.
+//!
+//! txt is handled by `output.rs` (it needs the card, not just a map).
+
+use serde_json::{Map, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Txt,
+    Json,
+    Yaml,
+    Html,
+    Csv,
+}
+
+impl Format {
+    pub const NAMES: &'static str = "txt, json, yaml, html or csv";
+
+    pub fn parse(s: &str) -> Option<Format> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "txt" | "text" => Format::Txt,
+            "json" => Format::Json,
+            "yaml" | "yml" => Format::Yaml,
+            "html" => Format::Html,
+            "csv" => Format::Csv,
+            _ => return None,
+        })
+    }
+}
+
+/// One event for the structured writers.
+pub struct Row {
+    pub fields: Map<String, Value>,
+    /// Text of a price answer (`$1.23 (foil $4.56)`), for the HTML price cell.
+    pub price_text: Option<String>,
+}
+
+/// CSV columns, in order. Fields that are not listed here land in `detail` (as `key=value`).
+pub const CSV_COLUMNS: &[&str] = &[
+    "time",
+    "event",
+    "session",
+    "name",
+    "previous",
+    "set",
+    "collector_number",
+    "set_confidence",
+    "set_candidates",
+    "scryfall_uri",
+    "method",
+    "reader",
+    "score",
+    "ocr_conf",
+    "votes",
+    "inliers",
+    "runner_up",
+    "scope",
+    "usd",
+    "usd_foil",
+    "usd_etched",
+    "eur",
+    "eur_foil",
+    "tix",
+    "usd_min",
+    "usd_max",
+    "usd_foil_min",
+    "usd_foil_max",
+    "print_count",
+    "priced_count",
+    "orient",
+    "source",
+    "oracle_id",
+    "ts",
+    "detail",
+];
+
+/// Fields that have a column of their own (or are deliberately left out of `detail`).
+fn is_listed(k: &str) -> bool {
+    CSV_COLUMNS.contains(&k) || matches!(k, "prices" | "set_exact" | "eur_min" | "eur_max" | "eur_foil_min" | "eur_foil_max" | "tix_min" | "tix_max" | "usd_etched_min" | "usd_etched_max")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Time
+
+/// `2026-12-09T20:55:01.234Z` for Unix seconds.
+pub fn iso8601(ts: f64) -> String {
+    let ms = (ts * 1000.0).round() as i64;
+    let (secs, ms) = (ms.div_euclid(1000), ms.rem_euclid(1000));
+    let (days, sod) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // civil from days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", sod / 3600, sod % 3600 / 60, sod % 60)
+}
+
+fn time_of(f: &Map<String, Value>) -> String {
+    f.get("ts").and_then(Value::as_f64).map(iso8601).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------------------------
+// CSV
+
+/// RFC 4180: quote a field that holds a comma, quote, CR/LF or edge whitespace; double the quotes.
+pub fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) || s.starts_with(' ') || s.ends_with(' ') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn scalar(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(scalar).collect::<Vec<_>>().join("|"),
+        other => other.to_string(),
+    }
+}
+
+pub fn csv_header() -> String {
+    format!("{}\n", CSV_COLUMNS.join(","))
+}
+
+pub fn csv_row(r: &Row) -> String {
+    let f = &r.fields;
+    let detail = f.iter().filter(|(k, v)| !is_listed(k) && !v.is_object() && !v.is_array()).map(|(k, v)| format!("{k}={}", scalar(v))).collect::<Vec<_>>().join("; ");
+    let cells: Vec<String> = CSV_COLUMNS
+        .iter()
+        .map(|c| match *c {
+            "time" => csv_field(&time_of(f)),
+            "detail" => csv_field(&detail),
+            k => f.get(k).map(|v| csv_field(&scalar(v))).unwrap_or_default(),
+        })
+        .collect();
+    format!("{}\n", cells.join(","))
+}
+
+// ---------------------------------------------------------------------------------------------
+// YAML
+
+fn yaml_plain_ok(s: &str) -> bool {
+    let mut ch = s.chars();
+    let Some(first) = ch.next() else { return false };
+    if !first.is_ascii_alphabetic() || !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '.' | '/' | '-')) || s.ends_with(' ') || s.contains("  ") {
+        return false;
+    }
+    !matches!(s.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "y" | "n")
+}
+
+pub fn yaml_scalar(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) if yaml_plain_ok(s) => s.clone(),
+        // JSON strings are valid YAML double-quoted scalars.
+        Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
+        _ => unreachable!("containers are handled by yaml_write"),
+    }
+}
+
+fn yaml_write(v: &Value, indent: usize, out: &mut String) {
+    let pad = " ".repeat(indent);
+    match v {
+        Value::Object(m) => {
+            for (k, val) in m {
+                let key = yaml_scalar(&Value::String(k.clone()));
+                match val {
+                    Value::Object(o) if !o.is_empty() => {
+                        out.push_str(&format!("{pad}{key}:\n"));
+                        yaml_write(val, indent + 2, out);
+                    }
+                    Value::Array(a) if !a.is_empty() => {
+                        out.push_str(&format!("{pad}{key}:\n"));
+                        yaml_write(val, indent, out);
+                    }
+                    Value::Object(_) => out.push_str(&format!("{pad}{key}: {{}}\n")),
+                    Value::Array(_) => out.push_str(&format!("{pad}{key}: []\n")),
+                    s => out.push_str(&format!("{pad}{key}: {}\n", yaml_scalar(s))),
+                }
+            }
+        }
+        Value::Array(a) => {
+            for item in a {
+                match item {
+                    Value::Object(o) if !o.is_empty() => {
+                        let mut inner = String::new();
+                        yaml_write(item, indent + 2, &mut inner);
+                        // "- " replaces the first two columns of the first line
+                        out.push_str(&format!("{pad}- {}", &inner[indent + 2..]));
+                    }
+                    Value::Object(_) => out.push_str(&format!("{pad}- {{}}\n")),
+                    Value::Array(_) => out.push_str(&format!("{pad}- {}\n", serde_json::to_string(item).unwrap_or_default())),
+                    s => out.push_str(&format!("{pad}- {}\n", yaml_scalar(s))),
+                }
+            }
+        }
+        s => out.push_str(&format!("{pad}{}\n", yaml_scalar(s))),
+    }
+}
+
+/// One YAML document (starts with `---`).
+pub fn yaml_doc(r: &Row) -> String {
+    let mut s = String::from("---\n");
+    yaml_write(&Value::Object(r.fields.clone()), 0, &mut s);
+    s
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTML
+
+pub fn html_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+pub const HTML_COLUMNS: &[&str] = &["Time", "Event", "Card", "Set", "No.", "Price", "Method", "Confidence"];
+
+pub fn html_header() -> String {
+    let th: String = HTML_COLUMNS.iter().map(|c| format!("<th>{c}</th>")).collect();
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>mtgcat</title>\n<style>\nbody{{font-family:sans-serif;margin:1.5em}}\ntable{{border-collapse:collapse}}\nth,td{{border:1px solid #ccc;padding:.25em .6em;text-align:left}}\nth{{background:#eee}}\ntr.corrected td,tr.price td{{color:#555}}\ntr.disagree td,tr.timeout td{{color:#a00}}\n</style>\n</head>\n<body>\n<h1>mtgcat</h1>\n<table>\n<thead><tr>{th}</tr></thead>\n<tbody>\n"
+    )
+}
+
+pub fn html_footer() -> String {
+    "</tbody>\n</table>\n</body>\n</html>\n".to_string()
+}
+
+fn cell(s: &str) -> String {
+    format!("<td>{}</td>", html_escape(s))
+}
+
+pub fn html_row(r: &Row) -> String {
+    let f = &r.fields;
+    let get = |k: &str| f.get(k).map(scalar).unwrap_or_default();
+    let event = get("event");
+    let name = get("name");
+    let uri = get("scryfall_uri");
+    let card = if name.is_empty() {
+        String::new()
+    } else if uri.starts_with("https://") {
+        format!("<td><a href=\"{}\">{}</a></td>", html_escape(&uri), html_escape(&name))
+    } else {
+        cell(&name)
+    };
+    let card = if card.is_empty() { "<td></td>".to_string() } else { card };
+    // Corrected cards say what they replace; set candidates stay in the title of the set cell.
+    let name_cell = match f.get("previous").and_then(Value::as_str) {
+        Some(p) => format!("{} <small>(was: {})</small>", card.trim_end_matches("</td>"), html_escape(p)) + "</td>",
+        None => card,
+    };
+    let set = get("set");
+    let set_cell = if set.is_empty() {
+        "<td></td>".to_string()
+    } else {
+        let cand = get("set_candidates");
+        let title = if cand.is_empty() { String::new() } else { format!(" title=\"or: {}\"", html_escape(&cand.replace('|', ", "))) };
+        let unsure = match get("set_confidence").as_str() {
+            "unknown" => "?",
+            "ambiguous" => " or\u{2026}",
+            _ => "",
+        };
+        format!("<td{title}>{}{}</td>", html_escape(&set), unsure)
+    };
+    let price = r.price_text.clone().unwrap_or_default();
+    let conf = match (f.get("score"), f.get("method")) {
+        (Some(s), _) => scalar(s),
+        _ => String::new(),
+    };
+    format!(
+        "<tr class=\"{}\">{}{}{}{}{}{}{}{}</tr>\n",
+        html_escape(&event.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>()),
+        cell(&time_of(f)),
+        cell(&event),
+        name_cell,
+        set_cell,
+        cell(&get("collector_number")),
+        cell(&price),
+        cell(&get("method")),
+        cell(&conf),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+
+pub fn header(f: Format) -> String {
+    match f {
+        Format::Csv => csv_header(),
+        Format::Html => html_header(),
+        _ => String::new(),
+    }
+}
+
+pub fn footer(f: Format) -> String {
+    match f {
+        Format::Html => html_footer(),
+        _ => String::new(),
+    }
+}
+
+/// One event as output text (always ends with a newline). Not for txt.
+pub fn render(f: Format, r: &Row) -> String {
+    match f {
+        Format::Json => format!("{}\n", Value::Object(r.fields.clone())),
+        Format::Yaml => yaml_doc(r),
+        Format::Csv => csv_row(r),
+        Format::Html => html_row(r),
+        Format::Txt => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(v: Value) -> Row {
+        Row { fields: v.as_object().unwrap().clone(), price_text: None }
+    }
+
+    fn card() -> Row {
+        row(json!({"event":"card","name":"Strix Serenade","oracle_id":"7ca3","score":0.719,"ocr_conf":0.0,"votes":1,"reader":"image","method":"image","inliers":64,"runner_up":18,
+            "set":"mh3","collector_number":"71","set_exact":false,"set_confidence":"unknown","scryfall_uri":"https://scryfall.com/card/mh3/71/strix-serenade","orient":"upright","session":1,"source":"a.jpg","ts":1796849137.834}))
+    }
+
+    #[test]
+    fn iso_time() {
+        assert_eq!(iso8601(0.0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso8601(1796849137.834), "2026-12-09T20:45:37.834Z");
+        assert_eq!(iso8601(951782400.0), "2000-02-29T00:00:00.000Z");
+        assert_eq!(iso8601(1709164800.5), "2024-02-29T00:00:00.500Z");
+    }
+
+    #[test]
+    fn csv_quoting() {
+        assert_eq!(csv_field("Fog"), "Fog");
+        assert_eq!(csv_field("Ach! Hans, Run!"), "\"Ach! Hans, Run!\"");
+        assert_eq!(csv_field("\"Ach! Hans, Run!\""), "\"\"\"Ach! Hans, Run!\"\"\"");
+        assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
+        assert_eq!(csv_field(" pad"), "\" pad\"");
+        assert_eq!(csv_field(""), "");
+    }
+
+    #[test]
+    fn csv_rows_match_the_header() {
+        let head = csv_header();
+        let cols: Vec<&str> = head.trim_end().split(',').collect();
+        assert_eq!(cols.len(), CSV_COLUMNS.len());
+        assert_eq!(&cols[..3], ["time", "event", "session"]);
+        let line = csv_row(&card());
+        let cells: Vec<&str> = line.trim_end().split(',').collect();
+        assert_eq!(cells.len(), cols.len(), "no stray commas in this row: {line}");
+        let at = |c: &str| cells[cols.iter().position(|x| *x == c).unwrap()];
+        assert_eq!(at("time"), "2026-12-09T20:45:37.834Z");
+        assert_eq!((at("event"), at("name"), at("set"), at("collector_number")), ("card", "Strix Serenade", "mh3", "71"));
+        assert_eq!(at("scryfall_uri"), "https://scryfall.com/card/mh3/71/strix-serenade");
+        assert_eq!((at("usd"), at("method"), at("inliers"), at("set_confidence")), ("", "image", "64", "unknown"));
+        // set_exact is not a column and not in detail; unlisted scalars go to detail
+        assert_eq!(at("detail"), "");
+    }
+
+    #[test]
+    fn csv_price_row_disagree_and_escaping() {
+        let p = row(json!({"event":"price","session":1,"name":"\"Ach! Hans, Run!\"","scope":"all_prints","print_count":23,"priced_count":20,"usd_min":0.25,"usd_max":14.99,"usd_foil_min":0.6,"usd_foil_max":40.0,"prices":[{"set":"x"}],"ts":1.0}));
+        let line = csv_row(&p);
+        assert!(line.contains("\"\"\"Ach! Hans, Run!\"\"\""), "{line}");
+        assert!(line.contains(",all_prints,,,,,,,0.25,14.99,0.6,40.0,23,20,"), "{line}");
+        assert!(!line.contains("prices"));
+        let d = csv_row(&row(json!({"event":"disagree","session":2,"image":"Fog","text":"Frog","ts":1.0})));
+        assert!(d.contains("image=Fog; text=Frog"), "{d}");
+        let c = csv_row(&row(json!({"event":"card","name":"X","set_candidates":["mh3 #71","sld #5"],"ts":1.0})));
+        assert!(c.contains("mh3 #71|sld #5"), "{c}");
+    }
+
+    #[test]
+    fn yaml_documents() {
+        let d = yaml_doc(&card());
+        assert!(d.starts_with("---\nevent: card\nname: Strix Serenade\n"), "{d}");
+        assert!(d.contains("collector_number: \"71\"\n"), "numeric-looking strings are quoted: {d}");
+        assert!(d.contains("set: mh3\n") && d.contains("set_exact: false\n") && d.contains("score: 0.719\n"));
+        assert!(d.contains("scryfall_uri: \"https://scryfall.com/card/mh3/71/strix-serenade\"\n"), "{d}");
+        let q = yaml_doc(&row(json!({"name":"Urza's Tower","previous":"yes","tricky":"a: b","empty":[],"none":null})));
+        assert_eq!(q, "---\nname: \"Urza's Tower\"\nprevious: \"yes\"\ntricky: \"a: b\"\nempty: []\nnone: null\n");
+    }
+
+    #[test]
+    fn yaml_nested_prices() {
+        let r = row(json!({"event":"price","scope":"all_prints","prices":[{"set":"mh3","collector_number":"71","usd":2.03},{"set":"pmh3","collector_number":"71p","usd_foil":5.78}],"ts":2.5}));
+        assert_eq!(
+            yaml_doc(&r),
+            "---\nevent: price\nscope: all_prints\nprices:\n- set: mh3\n  collector_number: \"71\"\n  usd: 2.03\n- set: pmh3\n  collector_number: \"71p\"\n  usd_foil: 5.78\nts: 2.5\n"
+        );
+    }
+
+    #[test]
+    fn html_page_pieces() {
+        let h = html_header();
+        assert!(h.starts_with("<!DOCTYPE html>") && h.contains("<meta charset=\"utf-8\">") && h.ends_with("<tbody>\n"));
+        assert_eq!(h.matches("<th>").count(), HTML_COLUMNS.len());
+        let f = html_footer();
+        assert_eq!(f, "</tbody>\n</table>\n</body>\n</html>\n");
+        let row = html_row(&card());
+        assert!(row.starts_with("<tr class=\"card\">") && row.ends_with("</tr>\n"), "{row}");
+        assert!(row.contains("<a href=\"https://scryfall.com/card/mh3/71/strix-serenade\">Strix Serenade</a>"), "{row}");
+        assert!(row.contains("<td>mh3?</td>") && row.contains("<td>71</td>") && row.contains("<td>2026-12-09T20:45:37.834Z</td>"), "{row}");
+        assert_eq!(row.matches("<td").count(), HTML_COLUMNS.len(), "{row}");
+        // whole document is balanced
+        let doc = format!("{h}{row}{f}");
+        for tag in ["table", "thead", "tbody", "tr", "td", "th", "head", "body", "html"] {
+            assert_eq!(doc.matches(&format!("<{tag}>")).count() + doc.matches(&format!("<{tag} ")).count(), doc.matches(&format!("</{tag}>")).count(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn html_escapes_and_only_links_https() {
+        let r = html_row(&row(json!({"event":"card","name":"<b>&\"x\"</b>","scryfall_uri":"javascript:alert(1)","ts":1.0})));
+        assert!(r.contains("&lt;b&gt;&amp;&quot;x&quot;&lt;/b&gt;"), "{r}");
+        assert!(!r.contains("<a ") && !r.contains("javascript"), "{r}");
+        let r = html_row(&row(json!({"event":"card","name":"X","scryfall_uri":"https://a/\"onmouseover=\"x","ts":1.0})));
+        assert!(r.contains("href=\"https://a/&quot;onmouseover=&quot;x\""), "{r}");
+    }
+
+    #[test]
+    fn html_price_corrected_and_candidates() {
+        let p = Row { fields: json!({"event":"price","name":"Fog","ts":1.0}).as_object().unwrap().clone(), price_text: Some("$0.10 (foil $0.50)".into()) };
+        let r = html_row(&p);
+        assert!(r.contains("<td>$0.10 (foil $0.50)</td>") && r.starts_with("<tr class=\"price\">"), "{r}");
+        let c = html_row(&row(json!({"event":"corrected","name":"Fog","previous":"Frog","set":"mh3","set_confidence":"ambiguous","set_candidates":["mh3 #71","sld #5"],"ts":1.0})));
+        assert!(c.contains("Fog <small>(was: Frog)</small>") && c.contains("title=\"or: mh3 #71, sld #5\""), "{c}");
+    }
+
+    #[test]
+    fn json_is_one_line() {
+        let s = render(Format::Json, &card());
+        assert!(s.ends_with("}\n") && s.matches('\n').count() == 1 && s.starts_with("{\"event\":\"card\",\"name\":\"Strix Serenade\""), "{s}");
+    }
+
+    #[test]
+    fn parse_names() {
+        assert_eq!(Format::parse("YAML"), Some(Format::Yaml));
+        assert_eq!(Format::parse("txt"), Some(Format::Txt));
+        assert_eq!(Format::parse("mjpg"), None);
+    }
+}

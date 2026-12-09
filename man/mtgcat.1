@@ -1,4 +1,4 @@
-.TH MTGCAT 1 "December 2026" "mtgcat 0.0.4" "User Commands"
+.TH MTGCAT 1 "December 2026" "mtgcat 0.0.5" "User Commands"
 .SH NAME
 mtgcat \- print the name of the Magic: The Gathering card in front of a USB camera
 .SH SYNOPSIS
@@ -54,11 +54,17 @@ Exit after the first card.
 .B \-\-timeout \fISECS\fR
 Give up after SECS (exit 5).
 .TP
+.B \-\-format txt|json|yaml|html|csv
+Output format (default txt, the plain lines). \fBjson\fR: one JSON object per line (JSONL; events card, corrected, price, disagree, timeout). \fByaml\fR: one YAML document per event, each starting with \fB\-\-\-\fR. \fBcsv\fR: a header row, then one row per event; columns time (ISO 8601, UTC), event, session, name, previous, set, collector_number, set_confidence, set_candidates, scryfall_uri, method, reader, score, ocr_conf, votes, inliers, runner_up, scope, usd, usd_foil, usd_etched, eur, eur_foil, tix, usd_min, usd_max, usd_foil_min, usd_foil_max, print_count, priced_count, orient, source, oracle_id, ts, detail (other fields as key=value); fields are quoted as RFC 4180 requires. \fBhtml\fR: a self\-contained page: the head and the start of the table are written first, then one table row per event (the card name links to Scryfall when there is a link), and the closing tags when the run ends cleanly (end of input, \fB\-\-once\fR, \fB\-\-timeout\fR, Ctrl\-C or SIGTERM; not after SIGKILL or a crash, which leave an unclosed page that browsers still show). All formats apply to stdout and to \fB\-o\fR. \fB\-\-link\fR, \fB\-\-set\fR and \fB\-\-price\fR add their fields in every format; \fBmtgcat mpv\fR and \fBmtgcat vlc\fR pass \fB\-\-format\fR to their reader. Before v0.0.5 this flag chose the camera pixel format: \fB\-\-format mjpg|yuyv|auto\fR still works with a note on stderr; use \fB\-\-pixel\-format\fR.
+.TP
+.B \-\-pixel\-format auto|mjpg|yuyv
+Camera pixel format (default auto: MJPG, then YUYV).
+.TP
 .B \-\-json
-NDJSON output; events "card" and "corrected".
+Same as \fB\-\-format json\fR. Combined with another \fB\-\-format\fR it is a usage error.
 .TP
 .B \-o, \-\-output \fIFILE\fR
-Also append output lines to FILE.
+Also write the output to FILE in the chosen format. txt, json, yaml and csv append (a csv file that already has content keeps its single header row); an html file is rewritten, since a second page appended to the first would not be a valid document. Also append output lines to FILE.
 .TP
 .B \-\-focus auto|sweep|\fIN\fR
 Camera focus (default sweep). \fBauto\fR keeps the camera's continuous autofocus. A number turns autofocus off and sets focus_absolute. \fBsweep\fR turns autofocus off and searches for the lens position where the card's title strip is sharpest, again for each new card session if the old position is no longer sharp. A position locked on a card is remembered; the next start goes there at once and fine-tunes nearby while reading. Changed controls are restored on exit.

@@ -2,7 +2,7 @@
 
 Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints its name.
 v0.0.2 added picture matching (`--method image|both`) and, with `--set`, the set and collector number
-of the matched printing; v0.0.3 added `--link`, the card's Scryfall page; v0.0.4 adds `--price`. See [CHANGELOG.md](CHANGELOG.md).
+of the matched printing; v0.0.3 added `--link`, the card's Scryfall page; v0.0.4 added `--price`; v0.0.5 adds `--format txt|json|yaml|html|csv`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -18,6 +18,7 @@ Stdout gets one line per card and is flushed per line. Status messages go to std
 mtgcat --once --timeout 30                 # print the first card, then exit (exit 5 on timeout)
 mtgcat | tee -a cards.txt                  # stream: show cards one after another
 mtgcat --json -o cards.jsonl               # NDJSON on stdout, also appended to a file
+mtgcat --format csv -o cards.csv           # also yaml, html, json (see "Output formats")
 mtgcat --confirm                           # ask before each card: Enter accepts, r re-reads
 mtgcat --input photos/                     # recognize saved images (each file = one card)
 mtgcat --input frames/ --sequence          # treat files as consecutive camera frames
@@ -262,6 +263,72 @@ Strix Serenade
 - `mtgcat price "Strix Serenade"` (or a Scryfall card id) does one lookup without the camera, `--json` for
   the event; useful to check what `--price` will show.
 - `mtgcat mpv` and `mtgcat vlc` pass `--price` to their reader.
+
+## Output formats (`--format`, v0.0.5)
+
+`--format txt|json|yaml|html|csv` (default `txt`; `--json` is the same as `--format json`). The format
+applies to stdout and to `-o FILE`, and to every event: cards, corrections, prices (`--price`), and the
+picture/title `disagree` and `timeout` events (txt reports those on stderr only). `--set`, `--link` and
+`--price` add their fields in every format. `mtgcat mpv` and `mtgcat vlc` pass `--format` to their reader.
+
+```
+$ mtgcat --method image --set --link --price --format yaml
+---
+event: card
+name: Strix Serenade
+oracle_id: "7ca3aa03-e62d-464a-9111-e754abe17f76"
+score: 0.835
+...
+set: mh3
+collector_number: "71"
+set_confidence: unknown
+scryfall_uri: "https://scryfall.com/card/mh3/71/strix-serenade"
+...
+---
+event: price
+name: Strix Serenade
+scope: all_prints
+print_count: 4
+priced_count: 3
+usd_min: 1.85
+usd_max: 4.77
+prices:
+- set: pmh3
+  collector_number: "71p"
+  usd: 1.85
+...
+```
+
+- **json**: one compact object per line (JSONL), exactly as before.
+- **yaml**: a stream of documents, each starting with `---` (`yq`, `python -c 'yaml.safe_load_all'`).
+  Strings that YAML could misread (`"71"`, `yes`, anything with punctuation) are double-quoted.
+- **csv**: a header row, then one row per event, always the same 35 columns (RFC 4180 quoting; fields
+  that do not apply are empty). `time` is ISO 8601 UTC, `ts` the same instant as Unix seconds; set
+  candidates are joined with `|`; anything without a column of its own (`disagree`, `timeout`) goes to
+  `detail` as `key=value`. The per-printing `prices` list is JSON/YAML only. With `-o FILE` the header is
+  written once: appending to a csv that already has content adds rows only.
+
+```
+time,event,session,name,previous,set,collector_number,set_confidence,...,usd_min,usd_max,...,ts,detail
+2026-12-09T20:56:13.481Z,card,1,Strix Serenade,,mh3,71,unknown,,https://scryfall.com/card/mh3/71/strix-serenade,image,...
+2026-12-09T20:56:13.481Z,price,1,Strix Serenade,,,,,,https://scryfall.com/card/mh3/71/strix-serenade,,,,,,,,all_prints,,,,,,,1.85,4.77,...
+```
+
+- **html**: output streams, so the page is written in three parts: the header (head, style, table
+  head) as soon as mtgcat starts, one `<tr>` per event as it happens (the card name links to its Scryfall
+  page when there is a link; a price is its own row), and the closing tags when the run ends cleanly:
+  end of `--input`, `--once`, `--timeout`, Ctrl-C or `kill` (SIGINT/SIGTERM). After SIGKILL or a crash
+  the page is left open, which browsers still display. `-o page.html` rewrites the file each run (an
+  appended second page would not be valid HTML), and the file gets the same page as stdout.
+
+```
+$ mtgcat --format html -o cards.html      # Ctrl-C closes the page
+<tr class="card"><td>2026-12-09T20:56:13.673Z</td><td>card</td><td><a href="https://scryfall.com/card/mh3/71/strix-serenade">Strix Serenade</a></td><td>mh3?</td><td>71</td><td></td><td>image</td><td>0.835</td></tr>
+<tr class="price"><td>...</td><td>price</td><td><a href="...">Strix Serenade</a></td><td></td><td></td><td>$1.85–$4.77 across 4 prints (3 priced, foil $2.66–$13.16)</td><td></td><td></td></tr>
+```
+
+Camera pixel format: `--pixel-format auto|mjpg|yuyv`. Before v0.0.5 `--format` was this option;
+`--format mjpg|yuyv|auto` still works (with a note on stderr) so old command lines do not break.
 
 ## Vision model (optional)
 

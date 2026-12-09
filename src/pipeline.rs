@@ -503,8 +503,8 @@ fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a
         event,
         id,
         previous,
-        score: (a.score() * 1000.0).round() / 1000.0,
-        ocr_conf: a.read.as_ref().map_or(0.0, |r| (r.confidence * 10.0).round() / 10.0),
+        score: (a.score() as f64 * 1000.0).round() / 1000.0,
+        ocr_conf: a.read.as_ref().map_or(0.0, |r| (r.confidence as f64 * 10.0).round() / 10.0),
         votes,
         reader: a.read.as_ref().map_or(if a.method() == "image" { "image" } else { "none" }, |r| r.reader),
         orient: a.orient.name(),
@@ -663,8 +663,8 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                     a.timeout, p.stats.frames, p.stats.with_card, p.stats.ocr_calls
                 );
             }
-            if a.json {
-                println!("{}", serde_json::json!({"event": "timeout", "frames": p.stats.frames, "with_card": p.stats.with_card}));
+            if let serde_json::Value::Object(m) = serde_json::json!({"event": "timeout", "frames": p.stats.frames, "with_card": p.stats.with_card, "ts": (now_ts() * 1000.0).round() / 1000.0}) {
+                out.emit_event(m)?;
             }
             return Ok(5);
         }
@@ -848,9 +848,8 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                         if !a.quiet {
                             eprintln!("mtgcat: picture and title disagree: picture says {pi:?}, title says {tx:?}");
                         }
-                        if out.is_json() {
-                            let j = serde_json::json!({"event": "disagree", "session": stream.tracker.session, "image": pi, "text": tx, "ts": (now_ts() * 1000.0).round() / 1000.0});
-                            out.emit_line(&j.to_string())?;
+                        if let serde_json::Value::Object(m) = serde_json::json!({"event": "disagree", "session": stream.tracker.session, "image": pi, "text": tx, "ts": (now_ts() * 1000.0).round() / 1000.0}) {
+                            out.emit_event(m)?;
                         }
                     }
                 }

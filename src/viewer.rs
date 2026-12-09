@@ -251,9 +251,10 @@ pub fn probe(addr: &str, timeout: Duration) -> Probe {
     };
     let _ = s.set_read_timeout(Some(timeout));
     let _ = s.set_write_timeout(Some(timeout));
-    if write!(s, "GET /view HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\n\r\n").is_err() {
-        return Probe::Other("write failed".into());
-    }
+    // One write; a server that answers and closes early may reset the connection, so a failed write is
+    // not fatal: whatever it sent is still read below.
+    let req = format!("GET /view HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let _ = s.write_all(req.as_bytes());
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
     while buf.len() < 16384 {
@@ -642,8 +643,8 @@ mod tests {
 
     #[test]
     fn picture_method_and_set_go_to_the_reader() {
-        let sp = split_args(&v(&["--method", "image", "--set", "--link", "--price", "--json", "--", "--fullscreen"])).unwrap();
-        assert_eq!(sp.reader, v(&["--method", "image", "--set", "--link", "--price", "--json"]));
+        let sp = split_args(&v(&["--method", "image", "--set", "--link", "--price", "--format", "csv", "-o", "c.csv", "--", "--fullscreen"])).unwrap();
+        assert_eq!(sp.reader, v(&["--method", "image", "--set", "--link", "--price", "--format", "csv", "-o", "c.csv"]));
         assert_eq!(sp.player, v(&["--fullscreen"]));
     }
 

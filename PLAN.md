@@ -181,7 +181,7 @@ Options for run:
   -d, --device <PATH|INDEX>   /dev/videoN or N (default: first capture-capable device)
       --size <WxH>            requested frame size (default 1280x720)
       --fps <N>               requested frame rate (default 30; processing is throttled to ~10)
-      --format <mjpg|yuyv>    force pixel format (default: prefer MJPG, then YUYV)
+      --format <mjpg|yuyv>    force pixel format (default: prefer MJPG, then YUYV)   [v0.0.5: renamed --pixel-format; --format is now the output format, section 19]
       --reader <auto|tesseract|vlm>   default auto
       --endpoint <URL>        OpenAI-compatible base URL for the VLM (default http://127.0.0.1:8081/v1)
       --model <NAME>          VLM model alias (default qwen2.5-vl-3b-instruct)
@@ -592,4 +592,15 @@ Sequences (file mode, 0.25 s per frame): swaps prints Counterspell, Llanowar Elv
 - **Offline:** a network failure produces one stderr warning and no price; for the next 30 s further lookups are skipped silently so a run is not slowed down or flooded with warnings. HTTP errors (429, 5xx) warn per card.
 - **Real API check (2026-12-09):** `mtgcat price "Strix Serenade"` -> `$1.85–$4.77 across 4 prints (3 priced, foil $2.66–$13.16)` (mh3 #71 $2.03, pmh3 #71p $1.85, pmh3 #71s foil only, mh3 #327 $4.77); `mtgcat price "Essence Filter"` -> `$0.12 across 2 prints (1 priced)` (ice #233 $0.12; me2 #160 is MTGO tix only); by id `42ac5ac7-...` -> `$2.07 (foil $3.03)` at the time of the run.
 - **Limits:** prices are Scryfall's (TCGplayer USD, Cardmarket EUR, MTGO tix), daily snapshots; not a buylist price. Digital-only printings are included in the spread (they have tix only, so they count in `print_count` but not `priced_count`). Foil/etched ranges are over printings that list them.
+
+## 19. v0.0.5: output formats (`--format`, built 2026-12-09, branch `image-match`)
+
+- **Flag and the name clash.** `--format txt|json|yaml|html|csv`, default txt; `--json` = `--format json` (both together with a different format is a usage error, exit 2). Until v0.0.4 `--format` was the camera pixel format (auto|mjpg|yuyv). It is now `--pixel-format`; `--format mjpg|yuyv|auto` is still accepted and mapped to `--pixel-format` with a stderr note (`RunArgs::resolve_format`). Decision for Ryan: drop the compatibility shim later.
+- **Design.** Every event (Record, PriceEvent, disagree, timeout) is turned into an insertion-ordered JSON map (`serde_json` `preserve_order`), then rendered by `src/format.rs`: json = the map on one line; yaml = `---` plus a block mapping (own small emitter: plain scalars only for `[A-Za-z][A-Za-z0-9 _./-]*` that are not YAML keywords, everything else double-quoted as JSON, which is valid YAML; nested `prices` is a block sequence); csv = fixed `CSV_COLUMNS` (35), unlisted scalars into `detail`, arrays joined with `|`, RFC 4180 quoting; html = `<tr>` per event. txt stays in `output.rs`. No new crates.
+- **Streaming and closing.** `Output::new` writes the header (csv header, html head and table start) at once; `Output::finish` (called by `main` after the run, also from `Drop`, idempotent) writes the html footer to stdout and file. SIGINT/SIGTERM set `INTERRUPTED`, the loop leaves, pending prices are drained (3 s), then the page is closed; a second Ctrl-C exits at once. `mtgcat mpv|vlc` stop their reader with SIGINT, so a held html page is closed too. SIGKILL leaves the page open (still renders).
+- **Files.** txt/json/yaml/csv append as before; csv writes the header only to an empty file; html truncates the file (a second page appended would be invalid). stdout and file get the same bytes (checked with `cmp`).
+- **Timestamps.** JSON/YAML keep `ts` (Unix seconds); csv and html add `time`, ISO 8601 UTC with ms.
+- **HTML safety.** Every value is escaped (`& < > " '`); a link is emitted only for `https://` URIs.
+- **Tests.** CSV quoting and header/row width; YAML scalars, quoting and nested prices; HTML escaping, link rule, balanced tags, closed on `finish` and on drop; ISO time (leap days); Output files (html rewritten, csv one header, yaml/json appended); price and other events in csv; `--format` / `--json` / legacy pixel values; viewer pass-through of `--format csv -o`.
+- **Validation by hand:** the yaml file loads with PyYAML `safe_load_all` (types: `"71"` stays a string), the csv with Python `csv` (35 columns per row), the html with `html.parser` (tags balanced), see the sample outputs in README.
 

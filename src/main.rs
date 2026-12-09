@@ -8,6 +8,7 @@ mod catalog;
 mod cli;
 mod output;
 mod focus;
+mod format;
 mod link;
 mod pipeline;
 mod price;
@@ -323,6 +324,19 @@ fn real_main() -> Result<i32> {
         Some(Command::Run(r)) => r,
         None => cli.run,
     };
+    let mut run_args = run_args;
+    let out_format = match run_args.resolve_format() {
+        Ok((f, note)) => {
+            if let Some(n) = note {
+                eprintln!("mtgcat: note: {n}");
+            }
+            f
+        }
+        Err(e) => {
+            eprintln!("mtgcat: {e}");
+            return Ok(2);
+        }
+    };
     let _ = ctrlc::set_handler(|| {
         if INTERRUPTED.swap(true, Ordering::SeqCst) {
             capture::controls::restore_saved();
@@ -337,7 +351,7 @@ fn real_main() -> Result<i32> {
         eprintln!("mtgcat: --method {}: {}", if run_args.method == cli::Method::Image { "image" } else { "both" }, art::index::missing_help(&data_dir(&run_args.data_dir)));
         return Ok(3);
     }
-    let mut out = output::Output::new(run_args.json, run_args.output.as_deref())?;
+    let mut out = output::Output::new(out_format, run_args.output.as_deref())?;
     let started = Instant::now();
     let mut p = pipeline::Pipeline::new(&cat, run_args.clone())?;
     if run_args.preview.is_some() && run_args.input.is_some() {
@@ -345,7 +359,9 @@ fn real_main() -> Result<i32> {
     }
     let code = if let Some(input) = &run_args.input {
         let mut src = capture::files::FileSource::new(input, 0.25)?;
-        let c = pipeline::run(&mut p, &mut src, &mut out, false)?;
+        let c = pipeline::run(&mut p, &mut src, &mut out, false);
+        out.finish();
+        let c = c?;
         if !run_args.quiet {
             eprintln!("mtgcat: {}", pipeline::summary(&p, started.elapsed()));
         }
@@ -362,7 +378,7 @@ fn real_main() -> Result<i32> {
         if let Ok(c) = capture::controls::Cam::open(&dev) {
             c.remember(&capture::controls::MANAGED);
         }
-        let mut src = match capture::v4l::CameraSource::open(&dev, w, h, &run_args.format, hub.clone()) {
+        let mut src = match capture::v4l::CameraSource::open(&dev, w, h, &run_args.pixel_format, hub.clone()) {
             Ok(s) => s,
             Err(e) => {
                 capture::controls::forget_saved(); // nothing was changed; do not touch a camera someone else is using
@@ -385,6 +401,7 @@ fn real_main() -> Result<i32> {
             p.preview = Some(hub.clone());
         }
         let c = pipeline::run(&mut p, &mut src, &mut out, true);
+        out.finish();
         if let Some(h) = &hub {
             h.shutdown();
         }

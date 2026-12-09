@@ -1,6 +1,6 @@
 [package]
 name = "mtgcat"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2021"
 description = "Print the name of the Magic: The Gathering card in front of a USB camera"
 license = "AGPL-3.0-only"
@@ -48,7 +48,7 @@ extended-description = """\
 mtgcat watches a V4L2 USB camera, finds a Magic: The Gathering card in the \
 frame, reads its title with tesseract (or matches its picture against a local \
 index of Scryfall images, --method image) and prints the card name, optionally \
-with the set, the Scryfall page link and the price. Card names and images come from Scryfall at runtime \
+with the set, the Scryfall page link and the price, as text, JSON, YAML, CSV or HTML. Card names and images come from Scryfall at runtime \
 (`mtgcat data update`, the fetch script and `mtgcat index build`); no Scryfall \
 data or images are shipped in this package."""
 assets = [
