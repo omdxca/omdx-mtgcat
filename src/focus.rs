@@ -477,7 +477,8 @@ impl FocusCtl {
         if let Some(v) = self.sweeper.feed(t, sharp) {
             self.set(v);
         }
-        if let (Some((v, _)), Some((path, dev))) = (self.sweeper.locked_at(), self.memory.as_ref()) {
+        // Only a position locked on a card is worth remembering (not the background).
+        if let (Some((v, _)), Some((path, dev)), true) = (self.sweeper.locked_at(), self.memory.as_ref(), has_card) {
             if self.saved != Some(v) {
                 match remember(path, dev, v) {
                     Ok(()) => self.sweeper.log.push(format!("focus {v} remembered in {}", path.display())),
