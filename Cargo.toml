@@ -1,0 +1,53 @@
+[package]
+name = "mtgcat"
+version = "0.0.1"
+edition = "2021"
+description = "Print the name of the Magic: The Gathering card in front of a USB camera"
+license = "MIT"
+authors = ["Ryan W <ryanw@buzz>"]
+readme = "README.md"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
+deunicode = "1"
+directories = "6"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+imageproc = { version = "0.27", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+strsim = "0.11"
+ureq = { version = "3", features = ["json"] }
+v4l = { version = "0.14", default-features = false, features = ["v4l2"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev]
+opt-level = 2
+
+[package.metadata.deb]
+maintainer = "Ryan W <ryanw@buzz>"
+copyright = "2026, Ryan W <ryanw@buzz>"
+section = "utils"
+priority = "optional"
+depends = "$auto, tesseract-ocr, tesseract-ocr-eng"
+extended-description = """\
+mtgcat watches a V4L2 USB camera, finds a Magic: The Gathering card in the \
+frame, reads its title with tesseract and prints the card name. Card names \
+come from Scryfall bulk data, downloaded at runtime with `mtgcat data update` \
+(not shipped in this package)."""
+assets = [
+    ["target/release/mtgcat", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/mtgcat/README.md", "644"],
+    ["man/mtgcat.1", "usr/share/man/man1/mtgcat.1", "644"],
+]
