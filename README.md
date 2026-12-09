@@ -6,6 +6,8 @@ of the matched printing; v0.0.3 added `--link`, the card's Scryfall page; v0.0.4
 
 ## Quick start
 
+<img src="./demo.gif"/>
+
 ```sh
 make release                       # target/release/mtgcat
 ./target/release/mtgcat data update   # one-time: Scryfall card names -> ~/.local/share/mtgcat
