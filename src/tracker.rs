@@ -15,7 +15,7 @@ pub struct TrackConfig {
 
 impl Default for TrackConfig {
     fn default() -> Self {
-        TrackConfig { absent_secs: 0.8, swap_bits: 20, swap_frames: 2 }
+        TrackConfig { absent_secs: 0.8, swap_bits: 20, swap_frames: 3 }
     }
 }
 
@@ -44,6 +44,8 @@ pub struct Tracker {
     reference: Option<u64>,
     last_seen: f64,
     pending: u32,
+    /// Appearance of the would-be new card; frames must agree with it.
+    candidate: Option<u64>,
     pub session: u64,
 }
 
@@ -56,6 +58,10 @@ impl Tracker {
         Tracker { cfg, ..Default::default() }
     }
 
+    pub fn reference(&self) -> Option<u64> {
+        self.reference
+    }
+
     pub fn in_session(&self) -> bool {
         self.reference.is_some()
     }
@@ -66,6 +72,7 @@ impl Tracker {
             (None, None) => Track::Empty,
             (None, Some(_)) => {
                 self.pending = 0;
+                self.candidate = None;
                 if now - self.last_seen >= self.cfg.absent_secs {
                     self.reference = None;
                     Track::Gone
@@ -83,10 +90,19 @@ impl Tracker {
             (Some(h), Some(r)) => {
                 self.last_seen = now;
                 if hamming(h, r) > self.cfg.swap_bits {
-                    self.pending += 1;
+                    // A real swap shows the SAME new card for several frames;
+                    // detection jitter gives hashes that disagree with each other.
+                    match self.candidate {
+                        Some(c) if hamming(h, c) <= self.cfg.swap_bits => self.pending += 1,
+                        _ => {
+                            self.candidate = Some(h);
+                            self.pending = 1;
+                        }
+                    }
                     if self.pending >= self.cfg.swap_frames {
                         self.reference = Some(h);
                         self.pending = 0;
+                        self.candidate = None;
                         self.session += 1;
                         return Track::Swapped;
                     }
@@ -95,6 +111,7 @@ impl Tracker {
                     // follow slow drift (lighting, small moves)
                     self.reference = Some(h);
                     self.pending = 0;
+                    self.candidate = None;
                     Track::Same
                 }
             }
@@ -122,6 +139,17 @@ mod tests {
         assert_eq!(t.update(1.5, None), Track::Empty);
         assert_eq!(t.update(1.6, Some(A)), Track::NewCard);
         assert_eq!(t.session, 2);
+    }
+
+    #[test]
+    fn jittery_frames_that_disagree_are_not_a_swap() {
+        let mut t = Tracker::new(TrackConfig::default());
+        t.update(0.0, Some(A));
+        let noise = [0x1234_5678_9abc_def0u64, 0xfedc_ba98_7654_3210, 0x0ff0_0ff0_f00f_f00f, 0x5555_aaaa_5555_aaaa];
+        for (i, n) in noise.iter().enumerate() {
+            assert_ne!(t.update(0.1 * (i + 1) as f64, Some(*n)), Track::Swapped);
+        }
+        assert_eq!(t.session, 1);
     }
 
     #[test]

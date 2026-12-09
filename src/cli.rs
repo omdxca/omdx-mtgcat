@@ -131,8 +131,12 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 25.0)]
     pub min_ocr_conf: f32,
     /// Min title-strip sharpness (variance of Laplacian)
-    #[arg(long, default_value_t = 60.0)]
+    #[arg(long, default_value_t = 20.0)]
     pub min_sharpness: f32,
+    /// Min sharpness for sending a frame to the vision model (it reads softer
+    /// images than tesseract)
+    #[arg(long, default_value_t = 3.0)]
+    pub vlm_min_sharpness: f32,
     /// Max fraction of blown-out pixels in the title strip
     #[arg(long, default_value_t = 0.08)]
     pub max_glare: f32,

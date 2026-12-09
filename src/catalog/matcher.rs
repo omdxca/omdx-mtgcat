@@ -45,7 +45,7 @@ fn similarity(a: &str, b: &str) -> f32 {
 /// carry extra trailing *words* (mana symbols read as letters, a stray type
 /// line fragment) by comparing each shorter word-prefix of the query, with a
 /// penalty per dropped word.
-fn score(query: &str, key: &str) -> f32 {
+fn score(query: &str, key: &str, prefix_rule: bool) -> f32 {
     let mut full = similarity(query, key);
     // OCR often drops or adds a space ("SolRing"): compare without spaces too.
     if query.matches(' ').count() != key.matches(' ').count() {
@@ -53,7 +53,7 @@ fn score(query: &str, key: &str) -> f32 {
         full = full.max(similarity(&q, &k) - 0.01);
     }
     let kl = key.len();
-    if query.len() <= kl + 1 || kl < 4 {
+    if !prefix_rule || query.len() <= kl + 1 || kl < 4 {
         return full;
     }
     let mut best = full;
@@ -71,7 +71,17 @@ fn score(query: &str, key: &str) -> f32 {
     best
 }
 
+/// Match OCR text (tolerates extra trailing words from mana symbols).
 pub fn best_matches(catalog: &Catalog, raw: &str) -> MatchResult {
+    match_impl(catalog, raw, true)
+}
+
+/// Match text that should be a whole name (e.g. a VLM answer): no prefix rule.
+pub fn best_matches_strict(catalog: &Catalog, raw: &str) -> MatchResult {
+    match_impl(catalog, raw, false)
+}
+
+fn match_impl(catalog: &Catalog, raw: &str, prefix_rule: bool) -> MatchResult {
     let query = normalize::clean_ocr(raw);
     let mut res = MatchResult { query: query.clone(), best: None, runner_up: 0.0, runner_up_name: None };
     if query.len() < 2 {
@@ -92,7 +102,7 @@ pub fn best_matches(catalog: &Catalog, raw: &str) -> MatchResult {
         if kl < ql * 0.4 {
             continue;
         }
-        let s = score(&query, &a.key);
+        let s = score(&query, &a.key, prefix_rule);
         match best {
             Some((bs, bi)) if s <= bs => {
                 if catalog.aliases[bi].card != a.card && second.map_or(true, |(ss, _)| s > ss) {
@@ -189,6 +199,13 @@ pub(crate) mod tests {
         let c = fixture();
         let m = best_matches(&c, "Lightning Bolt");
         assert_eq!(m.best.unwrap().id.name, "Lightning Bolt");
+    }
+
+    #[test]
+    fn strict_mode_rejects_invented_suffix() {
+        let c = fixture();
+        assert!(best_matches(&c, "Serra Angel Golem").score() > 0.85);
+        assert!(best_matches_strict(&c, "Serra Angel Golem").score() < 0.75);
     }
 
     #[test]

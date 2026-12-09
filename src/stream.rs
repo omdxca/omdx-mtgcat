@@ -31,7 +31,14 @@ impl CardStream {
     /// Update presence for this frame. Call before `observe`.
     pub fn track(&mut self, now: f64, hash: Option<u64>) -> (Track, Option<StreamEvent>) {
         let prev_session = self.tracker.session;
-        let t = self.tracker.update(now, hash);
+        let mut t = self.tracker.update(now, hash);
+        // Before anything was printed, a "swap" is far more likely the detector
+        // settling on a better outline of the same card than a real swap. Keep
+        // the votes; the tracker has re-anchored on the new appearance.
+        if t == Track::Swapped && self.voter.emitted().is_none() {
+            self.tracker.session = prev_session;
+            t = Track::Same;
+        }
         let ev = match t {
             Track::NewCard | Track::Swapped => {
                 self.voter.reset();
@@ -143,6 +150,21 @@ mod tests {
             ev.extend(s.step(t, Some(HA), Some(&id(n))));
         }
         assert_eq!(printed(&ev), vec!["card 1 Lightning Helix", "corrected 1 Lightning Bolt <- Lightning Helix"]);
+    }
+
+    #[test]
+    fn early_reanchor_keeps_votes() {
+        let mut s = CardStream::new(TrackConfig::default(), VoteConfig::default());
+        let mut ev = vec![];
+        // two reads on a poor first outline, then the outline (hash) changes
+        ev.extend(s.step(0.1, Some(HA), Some(&id("Fog"))));
+        ev.extend(s.step(0.2, Some(HA), Some(&id("Fog"))));
+        for i in 0..4 {
+            ev.extend(s.step(0.3 + i as f64 * 0.1, Some(HB), None));
+        }
+        ev.extend(s.step(0.8, Some(HB), Some(&id("Fog"))));
+        assert_eq!(printed(&ev), vec!["card 1 Fog"]);
+        assert!(!ev.iter().any(|e| matches!(e, StreamEvent::Session { swapped: true, .. })));
     }
 
     #[test]

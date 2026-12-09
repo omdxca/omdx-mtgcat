@@ -66,7 +66,7 @@ pub const TITLE_CROPS: [TitleCrop; 3] = [
     TitleCrop { rect: TITLE_BOX_INNER, scale: 2, psm: 7 },
     // Whole top band as a block: tesseract finds the title line itself, which
     // works when the quad is a little off; each line is matched separately.
-    TitleCrop { rect: (0.0, 0.0, 0.88, 0.115), scale: 1, psm: 6 },
+    TitleCrop { rect: (0.0, 0.0, 0.88, 0.2), scale: 1, psm: 6 },
 ];
 /// Art box, used for the swap hash (and later for v0.0.2 art matching).
 pub const ART_BOX: (f32, f32, f32, f32) = (0.10, 0.13, 0.90, 0.53);

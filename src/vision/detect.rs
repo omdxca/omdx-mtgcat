@@ -21,7 +21,7 @@ pub struct DetectConfig {
 
 impl Default for DetectConfig {
     fn default() -> Self {
-        DetectConfig { work_width: 640, min_area_frac: 0.03, aspect_tol: 0.16 }
+        DetectConfig { work_width: 640, min_area_frac: 0.03, aspect_tol: 0.13 }
     }
 }
 
@@ -79,6 +79,7 @@ fn poly_area(q: &[(f32, f32)]) -> f32 {
 pub struct Detection {
     pub quad: Quad,
     /// Fraction of the frame the quad covers.
+    #[allow(dead_code)]
     pub area_frac: f32,
     #[cfg_attr(not(test), allow(dead_code))]
     pub aspect: f32,
@@ -302,8 +303,10 @@ fn candidates_from_lines(edges: &GrayImage, support_map: &GrayImage, cfg: &Detec
     }
 }
 
-/// Return the largest card-shaped quad, in full-frame coordinates.
-pub fn detect(frame: &RgbImage, cfg: &DetectConfig) -> Option<Detection> {
+/// Return the best card-shaped quad, in full-frame coordinates. `prev` is the
+/// quad found in the previous frame: candidates close to it get a bonus so the
+/// choice doesn't flip between similar hypotheses from frame to frame.
+pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Option<Detection> {
     let (fw, fh) = frame.dimensions();
     let scale = cfg.work_width as f32 / fw as f32;
     let small = if fw > cfg.work_width {
@@ -327,7 +330,18 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig) -> Option<Detection> {
     let support_map = imageproc::morphology::dilate(&raw, Norm::LInf, 2);
     candidates_from_lines(&raw, &support_map, cfg, &mut cands);
     // Rank by outline quality, with a mild preference for larger quads.
-    let mut scored: Vec<(Quad, f32, f32)> = cands.into_iter().map(|(q, a)| (q, a, quad_score(&support_map, &q) + 0.15 * a.sqrt())).collect();
+    // A card held upright is portrait in the frame; the lower half of a card
+    // (type line to bottom) is landscape with nearly the same aspect, so
+    // landscape quads get a small penalty.
+    // (q[0]->q[1] is the card's short top edge; vertical in frame = landscape.)
+    let landscape = |q: &Quad| (q[1].1 - q[0].1).abs() > (q[1].0 - q[0].0).abs();
+    let mut scored: Vec<(Quad, f32, f32)> = cands
+        .into_iter()
+        .map(|(q, a)| {
+            let near_prev = prev.map_or(false, |p| (0..4).all(|i| dist((p[i].0 * scale, p[i].1 * scale), q[i]) < small.width() as f32 * 0.035));
+            (q, a, quad_score(&support_map, &q) + 0.15 * a.sqrt() - if landscape(&q) { 0.1 } else { 0.0 } + if near_prev { 0.12 } else { 0.0 })
+        })
+        .collect();
     scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
     if std::env::var("MTGCAT_DEBUG_EDGES").is_ok() {
         for c in scored.iter().take(5) {
@@ -363,7 +377,7 @@ mod tests {
 
     #[test]
     fn finds_upright_card() {
-        let d = detect(&synthetic_card_frame(), &DetectConfig::default()).expect("card");
+        let d = detect(&synthetic_card_frame(), &DetectConfig::default(), None).expect("card");
         assert!((d.aspect - CARD_ASPECT).abs() < 0.12, "{d:?}");
         let (x, y) = d.quad[0];
         assert!((x - 200.0).abs() < 16.0 && (y - 60.0).abs() < 16.0, "{d:?}");
@@ -372,7 +386,7 @@ mod tests {
     #[test]
     fn empty_frame_has_no_card() {
         let img = RgbImage::from_pixel(640, 480, Rgb([128, 128, 128]));
-        assert!(detect(&img, &DetectConfig::default()).is_none());
+        assert!(detect(&img, &DetectConfig::default(), None).is_none());
     }
 
     #[test]

@@ -44,7 +44,6 @@ impl Voter {
         self.emitted = None;
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn emitted(&self) -> Option<&str> {
         self.emitted.as_deref()
     }

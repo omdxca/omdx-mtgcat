@@ -45,6 +45,8 @@ pub struct Attempt {
     /// Index into TITLE_CROPS (0 = outer-border strip, 1 = inner-frame strip, 2 = top band).
     pub crop: usize,
     pub reject: Option<Reject>,
+    /// Passed the (looser) gate for the vision model.
+    pub vlm_ok: bool,
     pub sharpness: f32,
     pub read: Option<RawRead>,
     pub matched: Option<matcher::MatchResult>,
@@ -73,6 +75,7 @@ pub struct Pipeline<'a> {
     vlm: Option<Vlm>,
     last_vlm: Option<Instant>,
     debug_n: u64,
+    prev_quad: Option<Quad>,
     pub stats: Stats,
 }
 
@@ -119,7 +122,7 @@ impl<'a> Pipeline<'a> {
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, last_vlm: None, debug_n: 0, stats: Stats::default() })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, last_vlm: None, debug_n: 0, prev_quad: None, stats: Stats::default() })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -135,7 +138,9 @@ impl<'a> Pipeline<'a> {
         let oc = o.apply(card);
         let strip = warp::crop_frac(&oc, TITLE_CROPS[crop].rect);
         let q = quality::measure(&strip);
-        let mut a = Attempt { orient: o, crop, reject: None, sharpness: q.sharpness, read: None, matched: None, confident: false };
+        let mut a = Attempt { orient: o, crop, reject: None, vlm_ok: false, sharpness: q.sharpness, read: None, matched: None, confident: false };
+        let vlm_gate = QualityConfig { min_sharpness: self.args.vlm_min_sharpness, ..self.qcfg };
+        a.vlm_ok = self.vlm.is_some() && quality::check(&q, &vlm_gate).is_ok();
         if let Err(r) = quality::check(&q, &self.qcfg) {
             a.reject = Some(r);
             return a;
@@ -219,25 +224,35 @@ impl<'a> Pipeline<'a> {
             return best;
         }
         // Vision fallback: only on frames that passed the gate, rate limited.
-        let gated_ok: Vec<&Attempt> = all.iter().filter(|a| a.reject.is_none()).collect();
+        let gated_ok: Vec<&Attempt> = all.iter().filter(|a| a.vlm_ok).collect();
         if let (Some(v), false) = (&self.vlm, gated_ok.is_empty()) {
             let due = self.last_vlm.map_or(true, |t| t.elapsed().as_secs_f64() >= self.args.vlm_interval);
             if due {
                 self.last_vlm = Some(Instant::now());
                 // Prefer the orientation tesseract liked best; default upright.
-                let (o, crop) = gated_ok.iter().max_by(|a, b| a.score().partial_cmp(&b.score()).unwrap()).map_or((Orient::Upright, 0), |a| (a.orient, a.crop));
+                // Ties (e.g. no tesseract text at all) keep the first, i.e. upright.
+                let mut pick: Option<&Attempt> = None;
+                for a in &gated_ok {
+                    if pick.map_or(true, |p| a.score() > p.score()) {
+                        pick = Some(a);
+                    }
+                }
+                let (o, crop) = pick.map_or((Orient::Upright, 0), |a| (a.orient, a.crop));
                 // Send a taller strip covering both crop positions.
-                let strip = warp::crop_frac(&o.apply(card), (0.02, 0.0, 0.86, 0.11));
+                let strip = warp::crop_frac(&o.apply(card), (0.02, 0.0, 0.88, 0.2));
                 match v.read(&strip) {
                     Ok(r) => {
                         self.stats.vlm_calls += 1;
                         self.stats.vlm_ms += r.millis;
-                        let m = matcher::best_matches(self.catalog, &r.text);
+                        // No word-prefix leniency: a VLM doesn't add OCR junk, but it
+                        // can invent a plausible name ("Ghastly Golem" must not
+                        // become the real card "Ghastly").
+                        let m = matcher::best_matches_strict(self.catalog, &r.text);
                         let confident = is_confident(r.confidence, &m, &self.conf);
                         if self.args.verbose >= 1 {
                             eprintln!("mtgcat: vlm read {:?} in {} ms -> score {:.3} margin {:.3}", r.text, r.millis, m.score(), m.margin());
                         }
-                        return Some(Attempt { orient: o, crop, reject: None, sharpness: 0.0, read: Some(r), matched: Some(m), confident });
+                        return Some(Attempt { orient: o, crop, reject: None, vlm_ok: true, sharpness: 0.0, read: Some(r), matched: Some(m), confident });
                     }
                     Err(e) => eprintln!("mtgcat: vision fallback failed: {e:#}"),
                 }
@@ -258,13 +273,15 @@ impl<'a> Pipeline<'a> {
 
     /// Find the card in a frame; for still images that are themselves a card
     /// scan (no background), use the whole image.
-    pub fn locate(&self, img: &RgbImage, allow_whole: bool) -> Option<Quad> {
+    pub fn locate(&mut self, img: &RgbImage, allow_whole: bool) -> Option<Quad> {
         // A still image that is itself a card scan (card aspect, no background).
         if allow_whole && whole_is_card(img) {
             let (w, h) = (img.width() as f32, img.height() as f32);
             return Some([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
         }
-        detect::detect(img, &self.dcfg).map(|d| d.quad)
+        let q = detect::detect(img, &self.dcfg, if allow_whole { None } else { self.prev_quad.as_ref() }).map(|d| d.quad);
+        self.prev_quad = q;
+        q
     }
 }
 
@@ -350,7 +367,13 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
         if card.is_some() {
             p.stats.with_card += 1;
         }
+        let prev_ref = stream.tracker.reference();
         let (track, ev) = stream.track(t, h);
+        if a.verbose >= 2 {
+            if let (Some(h), Some(r)) = (h, prev_ref) {
+                eprintln!("mtgcat: frame t={t:.2} track {track:?} hash-diff {} quad {:?}", crate::tracker::hamming(h, r), quad.map(|q| q.map(|p| (p.0 as i32, p.1 as i32))));
+            }
+        }
         if let Some(ev) = ev {
             match ev {
                 StreamEvent::Session { session, swapped } if live || a.sequence => {

@@ -45,7 +45,7 @@ impl Vlm {
                 "role": "user",
                 "content": [
                     {"type": "image_url", "image_url": {"url": url}},
-                    {"type": "text", "text": "This is the title bar of a Magic: The Gathering card. Reply with the card name only, exactly as printed, no other text."}
+                    {"type": "text", "text": "This is the top of a Magic: The Gathering card. Reply with the card name printed in its title bar only, exactly as printed, no other text."}
                 ]
             }]
         });

@@ -1,0 +1,59 @@
+.TH MTGCAT 1 "December 2026" "mtgcat 0.0.1" "User Commands"
+.SH NAME
+mtgcat \- print the name of the Magic: The Gathering card in front of a USB camera
+.SH SYNOPSIS
+.B mtgcat
+[\fIOPTIONS\fR]
+.br
+.B mtgcat data update
+[\fB\-\-force\fR] [\fB\-\-include\-tokens\fR]
+.br
+.B mtgcat data status
+.br
+.B mtgcat match
+\fITEXT\fR
+.br
+.B mtgcat devices
+.SH DESCRIPTION
+Watches a V4L2 camera, finds a card, reads its title with
+.BR tesseract (1)
+and prints the canonical card name, one line per card, flushed immediately.
+Cards can be shown one after another; a card swap starts a new vote.
+A later, better-supported reading of the same card prints a correction.
+Card names come from Scryfall bulk data downloaded by
+.BR "mtgcat data update" .
+.SH OPTIONS
+.TP
+.B \-d, \-\-device \fIPATH\fR
+Camera (default: first /dev/v4l/by-id/*-video-index0, else /dev/video0).
+.TP
+.B \-\-once
+Exit after the first card.
+.TP
+.B \-\-timeout \fISECS\fR
+Give up after SECS (exit 5).
+.TP
+.B \-\-json
+NDJSON output; events "card" and "corrected".
+.TP
+.B \-o, \-\-output \fIFILE\fR
+Also append output lines to FILE.
+.TP
+.B \-\-confirm
+Ask on stderr before printing; Enter accepts, r re-reads.
+.TP
+.B \-\-input \fIFILE|DIR\fR
+Read images instead of the camera; with \fB\-\-sequence\fR, files are consecutive frames.
+.TP
+.B \-\-flip none|h|v|auto
+Mirror handling (default auto: mirrored reads only when the normal read is not confident).
+.TP
+.B \-\-reader auto|tesseract|vlm
+Default auto: tesseract, plus the vision model at \fB\-\-endpoint\fR if reachable.
+.TP
+.B \-\-min\-score, \-\-min\-margin, \-\-min\-ocr\-conf, \-\-min\-sharpness, \-\-vlm\-min\-sharpness, \-\-max\-glare, \-\-votes, \-\-correction\-margin, \-\-absent, \-\-swap\-bits, \-\-read\-interval
+Thresholds; see \fBmtgcat \-\-help\fR for defaults.
+.SH EXIT STATUS
+0 ok, 1 error, 2 usage, 3 no card data, 4 camera unavailable, 5 timeout.
+.SH FILES
+~/.local/share/mtgcat/names-v1.jsonl, meta.json

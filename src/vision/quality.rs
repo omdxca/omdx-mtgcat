@@ -16,7 +16,7 @@ pub struct QualityConfig {
 
 impl Default for QualityConfig {
     fn default() -> Self {
-        QualityConfig { min_sharpness: 60.0, max_glare: 0.08, min_brightness: 35.0, max_brightness: 235.0, min_contrast: 18.0 }
+        QualityConfig { min_sharpness: 20.0, max_glare: 0.08, min_brightness: 35.0, max_brightness: 235.0, min_contrast: 18.0 }
     }
 }
 
