@@ -422,7 +422,7 @@ Accuracy uses tesseract only, one image per card (no voting): 20 Scryfall `norma
   - tesseract takes 100 to 135 ms per call; 6 calls run in parallel per frame;
   - detection, decode and warp take about 65 ms per 1080p frame;
   - about 0.6 to 0.8 s per still image with all crops; about 1.2 s when mirrored tries run too.
-  - qwen2.5-vl-3b (Q4_K_M, `-ngl 2`, mostly CPU because qwen3-8b holds the iGPU) takes about 2.5 to 3.5 s per read.
+  - qwen2.5-vl-3b (Q4_K_M, `-ngl 2`, mostly CPU because qwen3-8b holds the iGPU) takes about 2.5 to 3.5 s per read; with `-ngl 99` about 1 s (15.6d).
 - **Live camera, Strix Serenade, card about 15 cm away, autofocus:**
   - tesseract only: every frame gated as blurry (sharpness about 3.5), so the status read "card in view, waiting for a clear picture" and `--once --timeout 15` exited 5.
   - With the vision model on port 8081: `--once` printed "Strix Serenade" after about 13 s. 4 vision calls; one misread "Sirens Serenade" was rejected.
@@ -454,6 +454,24 @@ Design:
 - `--exposure N` is optional and untouched by default (exposure 333 x 100 us with dynamic frame rate on was fine here).
 - Also changed: when the vision model is asked about a frame, a mirrored or turned orientation is used only if tesseract clearly prefers it (score at least 0.8 and 0.15 above upright); junk reads of stylised titles used to send the model a mirrored strip, which answered NONE.
 
+### 15.6d Speed: name within 10 s (detector outer edge, focus memory, background vision model)
+
+Goal from Ryan: name printed within 10 s of placing a card, ideally 3-5 s, without more wrong names.
+
+Changes:
+- Detector (`src/vision/detect.rs`): rectangles may be the card or its art box, text box or inner frame (measured layouts: old frame art 0.110-0.880 x 0.075-0.524, text 0.110-0.887 x 0.580-0.896; modern art 0.080-0.922 x 0.110-0.559, text 0.080-0.922 x 0.625-0.925); each is extrapolated to the outline it implies. Score = edge support (a lone straight edge, minus support on parallels 4-8% away and beyond the corners; a side cut by the frame is ignored) + structure (art/text box lines where the layout puts them, minus nearby parallels, so text and texture don't count) + size - keystone. Colour-opponent edge channels (R-G, B-(R+G)/2) find a green border on brown cardboard. The best 40 outlines are snapped onto edges within 5 px. Outlines below total 0.8, or below 0.9 without structure 0.4, are rejected (busy desk, blurry frames during a focus search). Tracking: the previous outline is snapped and kept while edge and structure stay >= 0.35 (about 60-100 ms per 1080p frame); a full search (about 350 ms) runs every 8th frame or when tracking fails.
+- Regression set `tests/detect-regression.tsv` (frames under gitignored `samples/`, outer corners marked by hand with a grid overlay; IoU >= 0.85, plus no-card frames): flat Essence Filter on cardboard (sharp and blurry) 0.97, Strix Serenade leaning on a bottle with its bottom cut off 0.89-0.91, Essence Filter upright beside a tub (overlay painted out) 0.95, three no-card frames: nothing.
+- Focus (`src/focus.rs`): the locked position (only when locked on a card) is saved to `~/.local/state/mtgcat/focus.tsv`. Next start sets it before the first frame; reads run at once; a fine-tune visits -5, -10, +5, +10 while reading continues, then locks on the best; full search only if nothing reaches sharpness 20.
+- Vision model (`src/read/vlm.rs` `VlmWorker`): own thread, one request in flight, warm-up request at start, strip shrunk to 448 px wide (fewer image tokens). Tesseract keeps reading meanwhile. For `--input` files the answer is awaited so results don't depend on timing.
+- Fast accept (`src/vote.rs`): 2 strong reads (exact name, margin >= 0.05) print when no other name was read for the card; otherwise the 3-vote rule; corrections unchanged. 5 new voter tests.
+- tesseract: inner-frame crop upscaled 3x in block mode; a lower copy of the outer crop; matcher costs half an edit for OCR confusions (c/e, c/t, e/g, e/q, i/l, f/t, u/v), applied to the best 500 plain matches; loose rule (score 0.72, margin 0.15, 8+ letters, OCR conf 5+). Flat Essence Filter: tesseract "QsseneeFilcer OK" -> Essence Filter 0.775, margin 0.19.
+- Preview `/raw.jpg`: full camera frame without overlay, for collecting regression frames.
+
+Measured (buzz, release build):
+- Vision server: Ryan's running server had `-ngl 2` (2 of 37 layers on the iGPU; mostly CPU). Same build with `-ngl 99`: about 0.9-1.5 s per title read (0.7 s at 336 px, 1.0 s at 448 px, 1.5 s at 616 px) against 3.0-4.2 s with `-ngl 2`. Both read "Essence Filter" correctly.
+- Placement to print, recorded sequences (4 empty-desk frames, then 12 jittered card frames, fresh frames each run so the server's prompt cache can't help; file mode, which waits for each vision answer, so live is no slower): flat Essence Filter, tesseract only 1.2 s (3 votes); vision model only on GPU 1.9-2.0 s (2 strong reads); on the `-ngl 2` server 6.3-6.6 s. Strix Serenade leaning on the bottle (soft title, tesseract can't read it): GPU 2.2-4.0 s, `-ngl 2` server 6.5-9.9 s, one run of three printed nothing in 12 frames.
+- Accuracy, tesseract only, 0 wrong names in every set: scans 19/20 (=), photo 19/20 (was 17), upside 19/20 (=), mirrored 16/20 (was 17), dark 16/20 (was 15), blur 1 px 18/20 (was 15), blur 2 px 3/20 (was 1), blur 4 px and glare 0/20 (=). Sequences unchanged (blurry then clear, 4 swaps, fake Helix then corrected Bolt).
+
 ### 15.7 Known limitations (v0.0.1)
 
 - tesseract needs a reasonably sharp title (about 25 px or taller). With this camera, hold the card closer, so it fills more of the frame, and let focus settle, or run the vision server.
@@ -463,7 +481,8 @@ Design:
 - Card detection is tuned on one scene and synthetic data. A busy background or a hand covering a corner can produce a wrong quad, which then just reads nothing.
 - The preview is MJPEG only (no audio, no authentication); on a slow link lower `--preview-fps` / `--preview-width`.
 - Focus: a search takes about 10 s and needs a card in view; the lens positions are only valid for this camera's 0-250 range. A card moved to a different distance after locking triggers a new search only once sharpness collapses.
-- Old-frame cards (thick coloured border such as Ice Age era) can make the detector lock onto the art or text box instead of the card edge (the outer edge is low contrast against a brown desk). Then the title strip is wrong and nothing is read, even with perfect focus. A clean card crop reads fine with the vision model. Not fixed yet.
+- Old-frame cards: fixed in 15.6d (outer edge found from the inner boxes). Detection is still tuned on a handful of real frames; a hand covering two corners loses the card.
+- Focus memory is per camera device path; a card held at a very different distance than last time costs a fine-tune plus a full search (about 12 s) the first time.
 
 ### 15.8 v0.0.2 seams kept
 

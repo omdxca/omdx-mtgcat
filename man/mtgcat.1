@@ -40,7 +40,13 @@ NDJSON output; events "card" and "corrected".
 Also append output lines to FILE.
 .TP
 .B \-\-focus auto|sweep|\fIN\fR
-Camera focus (default sweep). \fBauto\fR keeps the camera's continuous autofocus. A number turns autofocus off and sets focus_absolute. \fBsweep\fR turns autofocus off and searches for the lens position where the card's title strip is sharpest, again for each new card session if the old position is no longer sharp. Changed controls are restored on exit.
+Camera focus (default sweep). \fBauto\fR keeps the camera's continuous autofocus. A number turns autofocus off and sets focus_absolute. \fBsweep\fR turns autofocus off and searches for the lens position where the card's title strip is sharpest, again for each new card session if the old position is no longer sharp. A position locked on a card is remembered; the next start goes there at once and fine-tunes nearby while reading. Changed controls are restored on exit.
+.TP
+.B \-\-focus\-memory \fIFILE\fR|none
+Where the last good focus is kept (default ~/.local/state/mtgcat/focus.tsv); none = always search.
+.TP
+.B \-\-focus\-tune \fIN\fR, \-\-focus\-min\-sharpness \fIS\fR
+Fine-tune span around the remembered focus (default 10) and the sharpness below which a full search runs instead (default 20).
 .TP
 .B \-\-exposure auto|\fIN\fR
 Exposure: automatic (default, untouched) or manual exposure_time_absolute N (units of 100 microseconds, which also turns off dynamic frame rate). Restored on exit.
@@ -64,7 +70,16 @@ Read images instead of the camera; with \fB\-\-sequence\fR, files are consecutiv
 Mirror handling (default auto: mirrored reads only when the normal read is not confident).
 .TP
 .B \-\-reader auto|tesseract|vlm
-Default auto: tesseract, plus the vision model at \fB\-\-endpoint\fR if reachable.
+Default auto: tesseract, plus the vision model at \fB\-\-endpoint\fR if reachable (warmed up at start, queried in the background).
+.TP
+.B \-\-vlm\-width \fIPX\fR, \-\-vlm\-interval \fISECS\fR
+Title strip width sent to the vision model (default 448); minimum gap between its requests once a name is printed (default 2; before that they run back to back).
+.TP
+.B \-\-fast\-votes \fIN\fR, \-\-fast\-margin \fIM\fR
+Print after N strong reads (exact card name leading the next by M; defaults 2 and 0.05) when no other name was read. 0 turns the fast path off.
+.TP
+.B \-\-loose\-score \fIS\fR, \-\-loose\-margin \fIM\fR
+Second confidence rule for garbled stylised titles (defaults 0.72 and 0.15; margin 0 turns it off).
 .TP
 .B \-\-min\-score, \-\-min\-margin, \-\-min\-ocr\-conf, \-\-min\-sharpness, \-\-vlm\-min\-sharpness, \-\-max\-glare, \-\-votes, \-\-correction\-margin, \-\-absent, \-\-swap\-bits, \-\-read\-interval
 Thresholds; see \fBmtgcat \-\-help\fR for defaults.
@@ -79,8 +94,10 @@ mtgcat \-\-preview
 mpv \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-vo=kitty \-\-vo\-kitty\-use\-shm=yes http://127.0.0.1:8090/
 .fi
 .PP
-URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, and the last printed name. The preview has no authentication; keep it on localhost unless the network is trusted.
+URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /raw.jpg (camera frame without overlay), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, and the last printed name. The preview has no authentication; keep it on localhost unless the network is trusted.
 .SH EXIT STATUS
 0 ok, 1 error, 2 usage, 3 no card data, 4 camera unavailable, 5 timeout.
 .SH FILES
 ~/.local/share/mtgcat/names-v1.jsonl, meta.json
+.br
+~/.local/state/mtgcat/focus.tsv (remembered focus per camera)

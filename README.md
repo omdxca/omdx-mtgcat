@@ -36,7 +36,7 @@ mtgcat --preview | tee -a cards.txt
 mpv --profile=low-latency --demuxer-lavf-format=mpjpeg --vo=kitty --vo-kitty-use-shm=yes http://127.0.0.1:8090/
 ```
 
-`--vo-kitty-use-shm=yes` makes mpv hand frames to kitty through shared memory (much less terminal traffic; local kitty only; drop it over ssh). Add `--vo-kitty-cols=100 --vo-kitty-rows=30` to size the picture. The stream also opens in VLC, `ffplay http://127.0.0.1:8090/` or a browser (`http://127.0.0.1:8090/view`); `/snapshot.jpg` returns a single frame.
+`--vo-kitty-use-shm=yes` makes mpv hand frames to kitty through shared memory (much less terminal traffic; local kitty only; drop it over ssh). Add `--vo-kitty-cols=100 --vo-kitty-rows=30` to size the picture. The stream also opens in VLC, `ffplay http://127.0.0.1:8090/` or a browser (`http://127.0.0.1:8090/view`); `/snapshot.jpg` returns a single frame with the overlay, `/raw.jpg` the camera frame as captured (full size, no overlay; handy for collecting test frames).
 
 Outline colours: grey = no card (text only), orange = card found but the picture is blurry/glared/dark so it is not reading, yellow = reading, green = last read was confident. The cyan box is the title strip being read. Top-left text: state, current leading guess with its vote count, last printed name.
 
@@ -55,31 +55,45 @@ mtgcat camera               # list every camera control with range and current v
 mtgcat camera --focus 30    # set and leave (also --focus auto, --exposure auto|N)
 ```
 
-`sweep` steps the lens from the near end (250) down in steps of 25, waits 0.45 s after each move, takes 3 sharpness readings of the card's title strip and keeps the median, stops early once sharpness has fallen away after a peak, refines in single steps around the peak, moves there and locks. About 10 s. It searches again when a new card session starts and the locked position is no longer sharp (a new card at the same distance keeps the lock, no search), or when sharpness collapses for a while. No reading is attempted during a search. The preview overlay shows the focus position, whether it is searching or locked, and the current sharpness.
+`sweep` steps the lens from the near end (250) down in steps of 25, waits 0.45 s after each move, takes 3 sharpness readings of the card's title strip and keeps the median, stops early once sharpness has fallen away after a peak, refines in single steps around the peak, moves there and locks. About 10 s, with no reading meanwhile. It searches again when a new card session starts and the locked position is no longer sharp, or when sharpness collapses for a while.
+
+The position it locks on a card is remembered in `~/.local/state/mtgcat/focus.tsv` (one line per camera; `--focus-memory FILE|none`). The next start goes straight there and reads immediately; a fine-tune of `--focus-tune` (10) either side runs while reading continues, and the full search only happens if nothing near the remembered position reaches `--focus-min-sharpness` (20). The preview overlay shows the focus position, the phase and the current sharpness.
 
 On exit (also Ctrl-C and SIGTERM) mtgcat puts focus and exposure back to what they were before it opened the camera. The camera itself resets autofocus when the next program starts a stream, so other programs still start unfocused; `mtgcat camera --focus 30` is a quick way to fix the focus for a session.
 
 ## How it decides
 
-1. Find the card in the frame. Two methods run: closed contours, and Hough lines that form a card-shaped
-   (63x88) rectangle. A rectangle with one hidden side can be completed from the card aspect ratio.
-   Each candidate is scored by edge support. A card edge stops at its corners; a background line
-   keeps going. The quad is then flattened to 630x880.
+1. Find the card's outer edge. Closed contours and Hough lines (on brightness and two colour-difference
+   channels, so a green border on brown cardboard still has an edge) give rectangles. A rectangle may be
+   the card, or its art box, text box or inner frame; each of those is extended outward to the card
+   outline its position implies (old and modern frame layouts). Outlines are scored by edge support
+   (a lone straight edge that stops at the corners), by whether the art and text box lines sit where a
+   card has them, by size, and against keystone shapes; the best few are snapped onto nearby edges.
+   Weak outlines are rejected, so a busy desk with no card shows nothing. Next frames track the outline
+   (cheap) with a full search every 8th frame. The quad is then flattened to 630x880.
+   `tests/detect-regression.tsv` lists real frames with hand-marked outer corners.
 2. Quality gate on the title strip: sharpness (variance of the Laplacian), glare, brightness and contrast.
    Frames that fail are never sent to tesseract (`--min-sharpness`, `--max-glare`).
-3. Read the title with `tesseract`. Three crops run in parallel for the upright and upside-down card:
-   - the title line for a quad on the outer border
-   - the title line for a quad on the inner frame
+3. Read the title with `tesseract`. Four crops run in parallel for the upright and upside-down card:
+   - the title line for a quad on the outer border, and the same a little lower
+   - the title region for a quad on the inner frame, upscaled 3x in block mode (old-frame titles)
    - the top band in block mode
    With `--flip auto`, mirrored versions are tried only when nothing was confident.
 4. Match each line against the card names, ignoring accents and punctuation and tolerating OCR typos.
-   A read is **confident** only when all three hold: OCR confidence >= `--min-ocr-conf`, match score
-   >= `--min-score`, and a lead of at least `--min-margin` over the best *different* card.
-5. Optional vision fallback: if `--endpoint` (default `http://127.0.0.1:8081/v1`) answers, a frame with
-   no confident tesseract read goes to the vision model, rate limited by `--vlm-interval`. Its answer
-   must pass the same rule, matched strictly. The fallback reads softer images than tesseract
+   Letters OCR mixes up in title fonts (the old stylised E read as G or Q, c/e/t) cost half an edit,
+   so "GssencOFilcer" still finds Essence Filter. A read is **confident** when OCR confidence >=
+   `--min-ocr-conf`, match score >= `--min-score` and a lead of at least `--min-margin` over the best
+   *different* card; or, for garbled stylised titles, score >= `--loose-score` (0.72) with a lead of
+   `--loose-margin` (0.15) and at least 8 letters.
+5. Optional vision model: if `--endpoint` (default `http://127.0.0.1:8081/v1`) answers, it gets a warm-up
+   request at start, and a frame without an exact tesseract read sends the title strip (shrunk to
+   `--vlm-width`, 448 px) to the model in the background while tesseract keeps reading. One request at a
+   time, back to back until a name is printed, then at most every `--vlm-interval` s. Its answer is
+   matched strictly and must pass the same rule. It reads softer images than tesseract
    (`--vlm-min-sharpness`).
-6. Voting per physical card: a name is printed after `--votes` confident reads. If a different name
+6. Voting per physical card: a name is printed after `--votes` confident reads, or sooner after
+   `--fast-votes` (2) *strong* reads (an exact real card name with a lead of `--fast-margin`, from either
+   reader) when no other name was read for this card. If a different name
    later leads by `--correction-margin` votes, a correction is printed: `New (corrected, was: Old)`,
    or `"event":"corrected"` in JSON.
 7. A new card starts a new vote. That happens when the card leaves the frame for `--absent` seconds,
@@ -87,18 +101,19 @@ On exit (also Ctrl-C and SIGTERM) mtgcat puts focus and exposure back to what th
    each other. Agreement is required so one glitchy frame doesn't count. This catches quick swaps with
    no empty frame in between. A swap is never reported as a correction.
 
-## Vision fallback (optional)
+## Vision model (optional)
 
 ```sh
 D=/run/media/ryanw/data/models/qwen2.5-vl-3b-instruct
 models serve qwen2.5-vl-3b-instruct --port 8081 \
-  --args "-m $D/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf --mmproj $D/mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf -c 4096"
-mtgcat                     # "vision fallback on" appears on stderr
+  --args "-m $D/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf --mmproj $D/mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf -c 4096 -ngl 99"
+mtgcat                     # "vision model on" appears on stderr
 models stop qwen2.5-vl-3b-instruct
 ```
 
-(`models serve qwen2.5-vl-3b-instruct` alone picks the `-combined.gguf` file, which this llama.cpp build
-can't load.)
+`-ngl 99` puts all layers on the Radeon 780M (Vulkan build): about 1 s per title read, against 3 to 4 s
+with the `-ngl 2` that `models` picked when another model held the GPU. (`models serve qwen2.5-vl-3b-instruct`
+alone picks the `-combined.gguf` file, which this llama.cpp build can't load, hence `-m`.)
 
 ## Card data
 
