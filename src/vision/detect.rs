@@ -54,11 +54,28 @@ pub struct DetectConfig {
     pub area_weight: f32,
     /// Low Canny threshold for the support/line edge map (high = 3x).
     pub canny_lo: f32,
+    /// Largest outline, as a fraction of the frame.
+    pub max_area_frac: f32,
+    /// Strongest Hough lines kept per direction.
+    pub max_lines: usize,
+    /// Pick the outlines to refine one region at a time (several cards), instead of the overall best.
+    pub refine_spread: bool,
 }
 
 impl Default for DetectConfig {
     fn default() -> Self {
-        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, track_min_edge: 0.35, track_min_struct: 0.35, min_total: 0.8, min_struct: 0.4, sure_total: 0.9, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0 }
+        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, track_min_edge: 0.35, track_min_struct: 0.35, min_total: 0.8, min_struct: 0.4, sure_total: 0.9, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0, max_area_frac: 0.95, max_lines: 20, refine_spread: false }
+    }
+}
+
+impl DetectConfig {
+    /// Settings for `--multiple-cards`: smaller cards allowed (a 3x3 binder page fills about
+    /// 8% of the frame per card), more lines and refinements so every card gets its share.
+    /// Following a card from frame to frame asks for a strong outline but less inner structure
+    /// than the single-card follow: the outline passed the full search once already, and a
+    /// card swapped in its place has to keep being followed for the swap to be seen.
+    pub fn multi() -> Self {
+        DetectConfig { min_area_frac: 0.015, max_area_frac: 0.6, max_lines: 32, refine: 120, refine_spread: true, track_min_edge: 0.5, track_min_struct: 0.25, ..Default::default() }
     }
 }
 
@@ -470,8 +487,8 @@ fn candidates_from_lines(edges: &GrayImage, support_map: &GrayImage, cfg: &Detec
     };
     vert.sort_by_key(|l| std::cmp::Reverse(strength(l)));
     horz.sort_by_key(|l| std::cmp::Reverse(strength(l)));
-    vert.truncate(20);
-    horz.truncate(20);
+    vert.truncate(cfg.max_lines);
+    horz.truncate(cfg.max_lines);
     if std::env::var("MTGCAT_DEBUG_EDGES").is_ok() {
         eprintln!("vert {:?}", vert.iter().map(|l| (l.r as i32, l.angle_in_degrees)).collect::<Vec<_>>());
         eprintln!("horz {:?}", horz.iter().map(|l| (l.r as i32, l.angle_in_degrees)).collect::<Vec<_>>());
@@ -553,10 +570,20 @@ fn candidates_from_lines(edges: &GrayImage, support_map: &GrayImage, cfg: &Detec
     }
 }
 
-/// Return the best card-shaped quad, in full-frame coordinates. `prev` is the
-/// quad found in the previous frame: candidates close to it get a bonus so the
-/// choice doesn't flip between similar hypotheses from frame to frame.
-pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Option<Detection> {
+/// Edge maps of one frame at the working resolution, shared by the single-card and
+/// multi-card searches.
+struct Maps {
+    /// working pixels per frame pixel
+    scale: f32,
+    sw: f32,
+    sh: f32,
+    frame_area: f32,
+    blurred: GrayImage,
+    raw: GrayImage,
+    support: GrayImage,
+}
+
+fn maps(frame: &RgbImage, cfg: &DetectConfig) -> Maps {
     let (fw, fh) = frame.dimensions();
     let scale = cfg.work_width as f32 / fw as f32;
     let small = if fw > cfg.work_width {
@@ -584,35 +611,47 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
             a.0[0] = a.0[0].max(b.0[0]);
         }
     }
-    let support_map = imageproc::morphology::dilate(&raw, Norm::LInf, 2);
+    let support = imageproc::morphology::dilate(&raw, Norm::LInf, 2);
     if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
-        let _ = support_map.save(format!("{d}/support.png"));
+        let _ = support.save(format!("{d}/support.png"));
     }
-    let frame_area = (small.width() * small.height()) as f32;
-    // Tracking: the outline from the previous frame, snapped onto this frame's
-    // edges, is kept when it still looks like a card (much cheaper than a search).
-    if let Some(p) = prev {
-        let q = refine(&support_map, &p.map(|(x, y)| (x * scale, y * scale)));
-        if is_convex(&q) && (quad_aspect(&q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol {
-            let e = quad_score(&support_map, &q);
-            let st = LAYOUTS.iter().map(|l| structure_support(&support_map, &q, l)).fold(0.0, f32::max);
-            if e >= cfg.track_min_edge && st >= cfg.track_min_struct && e + cfg.struct_weight * st >= cfg.min_total {
-                let quad = q.map(|(x, y)| (x / scale, y / scale));
-                return Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: poly_area(&q) / frame_area });
-            }
+    let (sw, sh) = (small.width() as f32, small.height() as f32);
+    Maps { scale, sw, sh, frame_area: sw * sh, blurred, raw, support }
+}
+
+/// Tracking: the outline `p` (frame pixels) from the previous frame, snapped onto this
+/// frame's edges, when it still looks like a card. Returns the outline (working pixels),
+/// its area fraction and its score.
+fn track_one(m: &Maps, cfg: &DetectConfig, p: &Quad) -> Option<(Quad, f32, f32)> {
+    let q = refine(&m.support, &p.map(|(x, y)| (x * m.scale, y * m.scale)));
+    if is_convex(&q) && (quad_aspect(&q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol {
+        let e = quad_score(&m.support, &q);
+        let st = LAYOUTS.iter().map(|l| structure_support(&m.support, &q, l)).fold(0.0, f32::max);
+        if std::env::var_os("MTGCAT_DEBUG_TRACK").is_some() {
+            eprintln!("track_one: edge {e:.3} struct {st:.3} total {:.3} at {:?}", e + cfg.struct_weight * st, q.map(|p| ((p.0 / m.scale) as i32, (p.1 / m.scale) as i32)));
+        }
+        if e >= cfg.track_min_edge && st >= cfg.track_min_struct && e + cfg.struct_weight * st >= cfg.min_total {
+            return Some((q, poly_area(&q) / m.frame_area, e + cfg.struct_weight * st));
         }
     }
+    None
+}
+
+/// Full search: every plausible card outline (working pixels) that passes the score
+/// thresholds, best first, as (outline, area fraction, total score).
+fn search(m: &Maps, cfg: &DetectConfig, prev: Option<&Quad>) -> Vec<(Quad, f32, f32)> {
+    let (scale, sw, sh, frame_area) = (m.scale, m.sw, m.sh, m.frame_area);
+    let support_map = &m.support;
     let mut cands = Vec::new();
     for (lo, hi) in [(20.0, 60.0), (40.0, 120.0)] {
-        let edges = imageproc::edges::canny(&blurred, lo, hi);
+        let edges = imageproc::edges::canny(&m.blurred, lo, hi);
         let edges = imageproc::morphology::dilate(&edges, Norm::LInf, 1);
         if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
             let _ = edges.save(format!("{d}/edges-{lo}.png"));
         }
         candidates_from_edges(&edges, cfg, &mut cands);
     }
-    candidates_from_lines(&raw, &support_map, cfg, &mut cands);
-    let (sw, sh) = (small.width() as f32, small.height() as f32);
+    candidates_from_lines(&m.raw, support_map, cfg, &mut cands);
     // Expand inner-box candidates to the outlines they imply.
     let all_roles = roles();
     let mut hyps: Vec<Quad> = Vec::new();
@@ -635,13 +674,13 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
         let a = poly_area(o) / frame_area;
         is_convex(o)
             && a >= cfg.min_area_frac
-            && a <= 0.95
+            && a <= cfg.max_area_frac
             && (quad_aspect(o) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol
             && o.iter().all(|p| p.0 > -0.12 * sw && p.0 < 1.12 * sw && p.1 > -0.12 * sh && p.1 < 1.2 * sh)
     });
     // Edge score, then de-duplicate near-identical outlines.
     let t0 = std::time::Instant::now();
-    let mut edge: Vec<(Quad, f32)> = hyps.into_iter().map(|o| (o, quad_score(&support_map, &o))).collect();
+    let mut edge: Vec<(Quad, f32)> = hyps.into_iter().map(|o| (o, quad_score(support_map, &o))).collect();
     edge.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     let tol = sw * 0.012;
     let mut seen = std::collections::HashSet::new();
@@ -655,7 +694,7 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
     let landscape = |q: &Quad| (q[1].1 - q[0].1).abs() > (q[1].0 - q[0].0).abs();
     let total_of = |q: &Quad, e: f32| -> (f32, f32) {
         let a = poly_area(q) / frame_area;
-        let st = LAYOUTS.iter().map(|l| structure_support(&support_map, q, l)).fold(0.0, f32::max);
+        let st = LAYOUTS.iter().map(|l| structure_support(support_map, q, l)).fold(0.0, f32::max);
         let near_prev = prev.map_or(false, |p| (0..4).all(|i| dist((p[i].0 * scale, p[i].1 * scale), q[i]) < sw * 0.035));
         // keystone: opposite sides of a card facing the camera are nearly equal
         let skew = (dist(q[0], q[1]) / dist(q[3], q[2]).max(1e-3)).ln().abs() + (dist(q[0], q[3]) / dist(q[1], q[2]).max(1e-3)).ln().abs();
@@ -672,14 +711,40 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
         .collect();
     scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
     // Outlines extrapolated from an inner box are a few pixels off; snap the
-    // best few onto the edges nearby and score them again.
-    let refined: Vec<(Quad, f32, f32, f32, f32)> = scored
+    // best few onto the edges nearby and score them again. With several cards the
+    // best few may all sit on one card, so they are picked one per region first.
+    let to_refine: Vec<Quad> = if cfg.refine_spread {
+        let mut picked: Vec<Quad> = Vec::new();
+        let per_region = 6;
+        let mut count: Vec<usize> = Vec::new();
+        for c in &scored {
+            if picked.len() >= cfg.refine {
+                break;
+            }
+            let bb = bbox(&c.0);
+            match picked.iter().position(|p| overlap_small(&bbox(p), &bb) > 0.5) {
+                Some(i) if count[i] >= per_region => continue,
+                Some(i) => {
+                    count[i] += 1;
+                    picked.push(c.0);
+                    count.push(per_region); // only the first of a region counts as its head
+                }
+                None => {
+                    picked.push(c.0);
+                    count.push(1);
+                }
+            }
+        }
+        picked
+    } else {
+        scored.iter().take(cfg.refine).map(|c| c.0).collect()
+    };
+    let refined: Vec<(Quad, f32, f32, f32, f32)> = to_refine
         .iter()
-        .take(cfg.refine)
-        .map(|c| refine(&support_map, &c.0))
+        .map(|q| refine(support_map, q))
         .filter(|q| is_convex(q) && (quad_aspect(q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol)
         .map(|q| {
-            let e = quad_score(&support_map, &q);
+            let e = quad_score(support_map, &q);
             let (total, st) = total_of(&q, e);
             (q, poly_area(&q) / frame_area, total, e, st)
         })
@@ -692,10 +757,105 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
             eprintln!("cand {:?} area {:.3} total {:.3} edge {:.3} struct {:.3}", c.0.map(|p| ((p.0 / scale) as i32, (p.1 / scale) as i32)), c.1, c.2, c.3, c.4);
         }
     }
-    let scored: Vec<(Quad, f32, f32)> = scored.into_iter().filter(|c| c.3 >= 0.3 && c.2 >= cfg.min_total && (c.4 >= cfg.min_struct || c.2 >= cfg.sure_total)).map(|c| (c.0, c.1, c.2)).collect();
-    let (q, area, _) = scored.into_iter().next()?;
-    let quad = q.map(|(x, y)| (x / scale, y / scale));
+    scored.into_iter().filter(|c| c.3 >= 0.3 && c.2 >= cfg.min_total && (c.4 >= cfg.min_struct || c.2 >= cfg.sure_total)).map(|c| (c.0, c.1, c.2)).collect()
+}
+
+/// Return the best card-shaped quad, in full-frame coordinates. `prev` is the
+/// quad found in the previous frame: candidates close to it get a bonus so the
+/// choice doesn't flip between similar hypotheses from frame to frame.
+pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Option<Detection> {
+    let m = maps(frame, cfg);
+    if let Some(p) = prev {
+        if let Some((q, area, _)) = track_one(&m, cfg, p) {
+            let quad = q.map(|(x, y)| (x / m.scale, y / m.scale));
+            return Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: area });
+        }
+    }
+    let (q, area, _) = search(&m, cfg, prev).into_iter().next()?;
+    let quad = q.map(|(x, y)| (x / m.scale, y / m.scale));
     Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: area })
+}
+
+/// Axis-aligned bounding box (x0, y0, x1, y1).
+pub fn bbox(q: &Quad) -> (f32, f32, f32, f32) {
+    let xs = q.iter().map(|p| p.0);
+    let ys = q.iter().map(|p| p.1);
+    (xs.clone().fold(f32::MAX, f32::min), ys.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max), ys.fold(f32::MIN, f32::max))
+}
+
+fn bb_area(b: &(f32, f32, f32, f32)) -> f32 {
+    (b.2 - b.0).max(0.0) * (b.3 - b.1).max(0.0)
+}
+
+/// Intersection of two boxes as a share of the smaller one.
+pub fn overlap_small(a: &(f32, f32, f32, f32), b: &(f32, f32, f32, f32)) -> f32 {
+    let i = (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
+    let small = bb_area(a).min(bb_area(b));
+    if small <= 0.0 {
+        return 0.0;
+    }
+    bb_area(&i) / small
+}
+
+/// Cards from scored outlines (best first): non-max suppression and overlap rejection.
+/// 1. An outline that holds two or more smaller, similar-sized, non-overlapping card outlines is
+///    a group of cards (a 2x2 block has the card's shape too), not a card: dropped.
+/// 2. Greedy, best first: an outline overlapping an accepted card by more than 25% of the
+///    smaller one is dropped. This removes near-duplicates and outlines extrapolated from the
+///    art or text box of a card already accepted (physical cards cannot overlap much).
+/// Returns indices into `cands`, at most `max`.
+pub fn select_cards(cands: &[(Quad, f32)], max: usize) -> Vec<usize> {
+    let boxes: Vec<_> = cands.iter().map(|c| bbox(&c.0)).collect();
+    let areas: Vec<f32> = boxes.iter().map(bb_area).collect();
+    let centre = |b: &(f32, f32, f32, f32)| ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+    let inside = |p: (f32, f32), b: &(f32, f32, f32, f32)| p.0 > b.0 && p.0 < b.2 && p.1 > b.1 && p.1 < b.3;
+    let mut group = vec![false; cands.len()];
+    for x in 0..cands.len() {
+        let mut members: Vec<usize> = Vec::new();
+        let mut ys: Vec<usize> = (0..cands.len()).filter(|&y| y != x && areas[y] * 2.2 <= areas[x] && inside(centre(&boxes[y]), &boxes[x])).collect();
+        ys.sort_by(|a, b| cands[*b].1.partial_cmp(&cands[*a].1).unwrap());
+        for y in ys {
+            let similar = members.first().map_or(true, |&m| (areas[y] / areas[m]).max(areas[m] / areas[y]) < 1.6);
+            if similar && members.iter().all(|&m| overlap_small(&boxes[m], &boxes[y]) <= 0.25) {
+                members.push(y);
+            }
+        }
+        group[x] = members.len() >= 2;
+    }
+    let mut order: Vec<usize> = (0..cands.len()).filter(|&i| !group[i]).collect();
+    order.sort_by(|a, b| cands[*b].1.partial_cmp(&cands[*a].1).unwrap());
+    let mut out: Vec<usize> = Vec::new();
+    for i in order {
+        if out.len() >= max {
+            break;
+        }
+        if out.iter().all(|&a| overlap_small(&boxes[a], &boxes[i]) <= 0.25) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Every card in the frame (`--multiple-cards`), in full-frame coordinates.
+/// `prevs`: the outlines of the cards tracked in the previous frame. Unless `full` (or there is
+/// nothing to track), only those are followed (about 50 ms at 1080p); the full search (0.4-0.7 s)
+/// finds new cards and cards tracking lost, and the caller asks for it every few frames.
+pub fn detect_multi(frame: &RgbImage, cfg: &DetectConfig, prevs: &[Quad], full: bool, max: usize) -> Vec<Detection> {
+    let m = maps(frame, cfg);
+    // Tracked outlines first (a bonus keeps them ahead of new hypotheses for the same card).
+    let tracked: Vec<(Quad, f32, f32)> = prevs.iter().filter_map(|p| track_one(&m, cfg, p)).map(|(q, a, s)| (q, a, s + 1.0)).collect();
+    let mut all = tracked.clone();
+    if full || prevs.is_empty() {
+        all.extend(search(&m, cfg, None));
+    }
+    let cands: Vec<(Quad, f32)> = all.iter().map(|c| (c.0, c.2)).collect();
+    select_cards(&cands, max)
+        .into_iter()
+        .map(|i| {
+            let quad = all[i].0.map(|(x, y)| (x / m.scale, y / m.scale));
+            Detection { aspect: quad_aspect(&quad), quad, area_frac: all[i].1 }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -823,6 +983,112 @@ mod tests {
         }
         eprintln!("regression frames run: {run}");
         assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Quad {
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    }
+
+    #[test]
+    fn select_cards_drops_duplicates_inner_boxes_and_groups() {
+        let a = rect(0.0, 0.0, 63.0, 88.0);
+        let a2 = rect(2.0, 1.0, 64.0, 89.0); // near-duplicate of a
+        let art = rect(8.0, 10.0, 55.0, 45.0); // art box inside a (card-shaped hypotheses can sit there)
+        let b = rect(80.0, 0.0, 143.0, 88.0);
+        let c = rect(0.0, 100.0, 63.0, 188.0);
+        let d = rect(80.0, 100.0, 143.0, 188.0);
+        let group = rect(0.0, 0.0, 143.0, 188.0); // the 2x2 block has a card's shape too
+        let cands = vec![(group, 3.0), (a, 2.0), (a2, 1.9), (art, 1.8), (b, 1.7), (c, 1.6), (d, 1.5)];
+        let mut got = select_cards(&cands, 12);
+        got.sort();
+        assert_eq!(got, vec![1, 4, 5, 6]);
+        assert_eq!(select_cards(&cands, 2).len(), 2, "capped at max");
+        // a single card with only an inner hypothesis inside it stays
+        assert_eq!(select_cards(&[(a, 1.0), (art, 0.9)], 12), vec![0]);
+    }
+
+    /// Synthetic multi-card scenes (scripts/multicard.py -> samples/multi/, not in git;
+    /// skipped when missing): every card found (IoU >= 0.7 with its true corners: a pocket outline or a black border's inner
+    /// edge may be taken for the outline, which still reads fine), nothing else.
+    #[test]
+    fn multi_scenes_find_every_card_and_nothing_else() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let Ok(tsv) = std::fs::read_to_string(format!("{root}/samples/multi/expected.tsv")) else {
+            eprintln!("skip: samples/multi not present (run scripts/multicard.py)");
+            return;
+        };
+        let cfg = DetectConfig::multi();
+        let mut failed = Vec::new();
+        let (mut cards, mut found) = (0, 0);
+        for line in tsv.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f[0].contains('/') && !f[0].ends_with("000.jpg") {
+                continue; // sequences: first frame only here
+            }
+            let img = image::open(format!("{root}/samples/multi/{}", f[0])).unwrap().to_rgb8();
+            let (w, h) = (img.width() as f32, img.height() as f32);
+            let truth: Vec<Quad> = f.get(2).filter(|s| !s.is_empty()).map_or(vec![], |s| {
+                s.split('|')
+                    .map(|c| {
+                        let p: Vec<(f32, f32)> = c.split(' ').map(|xy| {
+                            let (x, y) = xy.split_once(',').unwrap();
+                            (x.parse().unwrap(), y.parse().unwrap())
+                        }).collect();
+                        [p[0], p[1], p[2], p[3]]
+                    })
+                    .collect()
+            });
+            let t0 = std::time::Instant::now();
+            let got = detect_multi(&img, &cfg, &[], true, 12);
+            let ms = t0.elapsed().as_millis();
+            let t1 = std::time::Instant::now();
+            let _ = detect(&img, &DetectConfig::default(), None);
+            let single_ms = t1.elapsed().as_millis();
+            let t2 = std::time::Instant::now();
+            let prevs: Vec<Quad> = got.iter().map(|d| d.quad).collect();
+            let tracked = detect_multi(&img, &cfg, &prevs, false, 12);
+            let track_ms = t2.elapsed().as_millis();
+            eprintln!("{}: tracking kept {}/{}", f[0], tracked.len(), got.len());
+            cards += truth.len();
+            let mut used = vec![false; got.len()];
+            for (i, t) in truth.iter().enumerate() {
+                let best = got.iter().enumerate().filter(|(j, _)| !used[*j]).map(|(j, d)| (j, iou(&d.quad, t, w, h))).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                match best {
+                    Some((j, v)) if v >= 0.7 => {
+                        used[j] = true;
+                        found += 1;
+                    }
+                    other => failed.push(format!("{}: card {i} not found (best IoU {:?})", f[0], other.map(|o| o.1))),
+                }
+            }
+            let extra = used.iter().filter(|u| !**u).count();
+            if extra > 0 {
+                failed.push(format!("{}: {extra} extra detection(s): {:?}", f[0], got.iter().zip(&used).filter(|(_, u)| !**u).map(|(d, _)| d.quad.map(|p| (p.0 as i32, p.1 as i32))).collect::<Vec<_>>()));
+            }
+            eprintln!("{}: {} cards, {} detections, {ms} ms full search, {track_ms} ms tracking (single-card search {single_ms} ms)", f[0], truth.len(), got.len());
+        }
+        eprintln!("multi scenes: {found}/{cards} cards found");
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// The no-card frames of the real regression set give no card in multi mode either.
+    #[test]
+    fn multi_finds_nothing_in_real_no_card_frames() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let tsv = std::fs::read_to_string(format!("{root}/tests/detect-regression.tsv")).unwrap();
+        let mut bad = Vec::new();
+        for line in tsv.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.get(1) != Some(&"none") {
+                continue;
+            }
+            let Ok(img) = image::open(format!("{root}/{}", f[0])) else { continue };
+            let got = detect_multi(&img.to_rgb8(), &DetectConfig::multi(), &[], true, 12);
+            if !got.is_empty() {
+                bad.push(format!("{}: {:?}", f[0], got.iter().map(|d| d.quad.map(|p| (p.0 as i32, p.1 as i32))).collect::<Vec<_>>()));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

@@ -43,6 +43,36 @@ impl PState {
     }
 }
 
+/// One card of several (`--multiple-cards`).
+#[derive(Clone, Debug)]
+pub struct CardMark {
+    /// The card's number while it stays in view.
+    pub track: u32,
+    pub quad: Quad,
+    pub state: PState,
+    pub rot180: bool,
+    /// The printed name, or the leading guess with its votes.
+    pub name: Option<String>,
+    pub guess: Option<(String, u32)>,
+    /// `--include-price-preview`: short USD price.
+    pub price: Option<String>,
+    pub reason: String,
+}
+
+impl CardMark {
+    /// `#1 Counterspell`, `#2 Opt? x1` (a guess and its votes), `#3 blurry`, `#4 reading`.
+    pub fn label(&self) -> String {
+        let mut s = format!("#{} ", self.track);
+        match (&self.name, &self.guess) {
+            (Some(n), _) => s.push_str(n),
+            (None, Some((g, v))) => s.push_str(&format!("{g}? x{v}")),
+            (None, None) if self.state == PState::Poor && !self.reason.is_empty() => s.push_str(&self.reason),
+            (None, None) => s.push_str("reading"),
+        }
+        s
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Overlay {
     /// Card outline in capture-frame pixels.
@@ -57,13 +87,17 @@ pub struct Overlay {
     pub last_printed: Option<String>,
     /// Focus position and sharpness, e.g. "focus 135 (locked) sharp 84".
     pub focus: Option<String>,
+    /// `--include-price-preview`: "Fog: $0.25" for the card in view.
+    pub price: Option<String>,
+    /// `--multiple-cards`: every card in view (then `quad` is unused).
+    pub cards: Vec<CardMark>,
     /// When the pipeline last updated this (the encoder drops the outline when stale).
     pub updated: Instant,
 }
 
 impl Default for Overlay {
     fn default() -> Self {
-        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, updated: Instant::now() }
+        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, price: None, cards: Vec::new(), updated: Instant::now() }
     }
 }
 
@@ -173,9 +207,41 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     // Text panel, top-left.
     let ts = (img.width() / 480).max(1);
     let max_chars = (img.width() / (8 * ts)).saturating_sub(2) as usize;
+    // Several cards: each outline in its state's colour, its title strip, and a label above it.
+    for c in &ov.cards {
+        let pts: Vec<(f32, f32)> = c.quad.iter().map(|&p| sc(p)).collect();
+        draw_poly(img, &pts, thick, c.state.color());
+        let tp: Vec<(f32, f32)> = title_poly(&c.quad, c.rot180).iter().map(|&p| sc(p)).collect();
+        draw_poly(img, &tp, (thick / 2).max(1), Rgb([0, 220, 255]));
+        // Label above the card (name, then the price on its own line), in smaller letters when the
+        // name is wider than the card.
+        let (x0, y0) = pts.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let x1 = pts.iter().fold(f32::MIN, |a, p| a.max(p.0));
+        let label = c.label();
+        let width = (x1 - x0).max(1.0);
+        let cs = if ts > 1 && text_width(&label, ts) as f32 > width { ts - 1 } else { ts };
+        let chars = ((width / (8 * cs) as f32) as usize).max(12);
+        let fg = if c.name.is_some() { Rgb([120, 255, 160]) } else { Rgb([255, 255, 255]) };
+        let mut rows = vec![(fit(&label, chars), fg)];
+        if let Some(p) = &c.price {
+            rows.push((fit(p, chars), Rgb([255, 215, 120])));
+        }
+        let lh = 10 * cs as i32;
+        let x = (x0 as i32).max(0);
+        let top = (y0 as i32 - lh * rows.len() as i32 - 2).max(0);
+        for (i, (s, col)) in rows.iter().enumerate() {
+            let y = top + lh * i as i32;
+            shade_rect(img, x, y, text_width(s, cs) + 4 * cs, lh as u32);
+            draw_text(img, x + 2 * cs as i32, y + cs as i32, s, cs, *col);
+        }
+    }
     let mut head = ov.state.label().to_string();
     if ov.state == PState::Poor && !ov.reason.is_empty() {
         head = format!("{head}: {}", ov.reason);
+    }
+    if !ov.cards.is_empty() {
+        let named = ov.cards.iter().filter(|c| c.name.is_some()).count();
+        head = format!("{} CARD{}: {named} NAMED", ov.cards.len(), if ov.cards.len() == 1 { "" } else { "S" });
     }
     let mut lines: Vec<(String, Rgb<u8>)> = vec![(fit(&head, max_chars), col)];
     if let Some((name, votes)) = &ov.guess {
@@ -183,6 +249,9 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     }
     if let Some(name) = &ov.last_printed {
         lines.push((fit(&format!("printed: {name}"), max_chars), Rgb([120, 255, 160])));
+    }
+    if let Some(p) = &ov.price {
+        lines.push((fit(&format!("price: {p}"), max_chars), Rgb([255, 215, 120])));
     }
     if let Some(f) = &ov.focus {
         lines.push((fit(f, max_chars), Rgb([140, 200, 255])));
@@ -272,6 +341,33 @@ mod tests {
         let ov = Overlay { focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default() };
         draw_overlay(&mut img, &ov, 1.0);
         assert!(img.pixels().filter(|p| **p == Rgb([140, 200, 255])).count() > 40);
+    }
+
+    #[test]
+    fn several_cards_get_outlines_labels_and_prices() {
+        let mut img = RgbImage::from_pixel(800, 450, Rgb([0, 0, 0]));
+        let a = CardMark { track: 1, quad: [(50.0, 80.0), (250.0, 80.0), (250.0, 360.0), (50.0, 360.0)], state: PState::Confident, rot180: false, name: Some("Fog".into()), guess: None, price: Some("$0.25".into()), reason: String::new() };
+        let b = CardMark { track: 2, quad: [(400.0, 80.0), (600.0, 80.0), (600.0, 360.0), (400.0, 360.0)], state: PState::Reading, rot180: false, name: None, guess: Some(("Opt".into(), 1)), price: None, reason: String::new() };
+        assert_eq!(a.label(), "#1 Fog");
+        assert_eq!(b.label(), "#2 Opt? x1");
+        let ov = Overlay { cards: vec![a, b], ..Default::default() };
+        draw_overlay(&mut img, &ov, 1.0);
+        assert_eq!(*img.get_pixel(150, 360), PState::Confident.color(), "card 1 bottom edge");
+        assert_eq!(*img.get_pixel(500, 360), PState::Reading.color(), "card 2 bottom edge");
+        let green = (50..300).flat_map(|x| (55..80).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == Rgb([120, 255, 160])).count();
+        assert!(green > 20, "label above card 1 ({green} px)");
+        let gold = (50..300).flat_map(|x| (55..80).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == Rgb([255, 215, 120])).count();
+        assert!(gold > 10, "price above card 1 ({gold} px)");
+        let white = (400..650).flat_map(|x| (55..80).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == Rgb([255, 255, 255])).count();
+        assert!(white > 20, "label above card 2 ({white} px)");
+    }
+
+    #[test]
+    fn price_line_is_drawn() {
+        let mut img = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
+        let ov = Overlay { price: Some("Fog: $0.25".into()), ..Default::default() };
+        draw_overlay(&mut img, &ov, 1.0);
+        assert!(img.pixels().filter(|p| **p == Rgb([255, 215, 120])).count() > 40);
     }
 
     #[test]

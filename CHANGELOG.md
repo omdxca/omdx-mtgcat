@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.0.7 (2026-12-09)
+
+- **Breaking: `--format json` (and `--json`) is now one JSON array**, not one object per line. On stdout
+  `[` is written first, items are separated by `,` and a newline, and `]` closes the array on a clean exit
+  (end of input, `--once`, `--timeout`, SIGINT, SIGTERM). An `-o` file is a valid array after every item,
+  also after SIGKILL (the item is written over the closing `]`, which is written again), and later runs add
+  to the same array. An existing `-o` file that is not a JSON array (e.g. JSON lines from an older version)
+  is refused with an error and left untouched. **Use `--format jsonl` for the old one-object-per-line
+  output.**
+- **`--format jsonl`** (also `ndjson`): one JSON object per line, as `json` was before.
+- **Breaking: `--format yaml` is one list** of `- event: ...` items, no `---` documents, so appending keeps
+  one valid list. An old `-o` file with documents is converted to a list first (warning; old file kept as
+  `FILE.bak`).
+- **`--unique`** loads json arrays (also a cut-off one, item by item), JSON lines and yaml lists or the old
+  yaml documents.
+- **`--multiple-cards`** (off by default): find and follow every card in view (two side by side, a row,
+  a 3x3 binder page), each with its own number, session, votes, corrections and swap detection. Full-frame
+  search for new cards when none is followed, once a second, and soon after a card is lost; the cards
+  found are followed in between (about 50 ms per frame at 1080p). Group outlines (a 2x2 block is
+  card-shaped too) and outlines overlapping a card (art box, pocket) are rejected. One card is read per
+  frame, unnamed cards first; vision-model answers go to the card they were asked for. Events carry
+  `track` and `bbox`; csv gets `track` and `bbox` columns (an existing csv without them keeps its header,
+  the values go to `detail`). `--max-cards N` (default 9). Synthetic scenes (`scripts/multicard.py`):
+  every card found, nothing in empty scenes; 21/22 named with `--method both`, 15/22 by title alone,
+  none wrong; a swap of one card for another is detected.
+- **`--include-price-preview`**: each recognized card's USD price on the preview overlay (lookups also for
+  `--unique` repeats; nothing printed; `--price` prints).
+- Detector: one edge map shared by the single and multi-card searches; single-card results unchanged
+  (detection regression set passes).
+- `mtgcat mpv|vlc`: the new flags pass through to the reader. A viewer test that had lost its `#[test]`
+  runs again.
+
 ## 0.0.6 (2026-12-09)
 
 - **`--unique`** (off by default): print each card only the first time it is seen in a run. Key: the card

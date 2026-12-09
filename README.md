@@ -6,8 +6,10 @@ Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints it
   (`--method image|both`, matched against a local index of Scryfall images).
 - **Add details** on request: the set and collector number (`--set`), the Scryfall page (`--link`) and the
   price (`--price`).
-- **Output** as text, JSON, YAML, CSV or HTML (`--format`), to stdout and/or `-o FILE`; `--unique` prints
-  each card only once.
+- **Several cards at once** (`--multiple-cards`): side by side or a binder page, each card followed and
+  named on its own.
+- **Output** as text, JSON, JSON lines, YAML, CSV or HTML (`--format`), to stdout and/or `-o FILE`;
+  `--unique` prints each card only once.
 - **Watch** the camera while it runs: mtgcat serves a preview stream that `mtgcat mpv` and `mtgcat vlc` show.
 
 See [CHANGELOG.md](CHANGELOG.md) for what each version added.
@@ -28,8 +30,9 @@ See [CHANGELOG.md](CHANGELOG.md) for what each version added.
 - [How it decides](#how-it-decides)
 - [How models are used](#how-models-are-used)
 - [Picture matching, set, link, price](#picture-matching---method-image)
-- [Output formats](#output-formats---format-v005)
+- [Output formats](#output-formats---format)
 - [Unique cards](#unique-cards---unique-off-by-default)
+- [Several cards at once](#several-cards-at-once---multiple-cards-off-by-default)
 - [Card data, images and files on disk](#data-files)
 - [License](#license)
 
@@ -66,8 +69,10 @@ Stdout gets one line per card and is flushed per line. Status messages go to std
 ```sh
 mtgcat --once --timeout 30                 # print the first card, then exit (exit 5 on timeout)
 mtgcat | tee -a cards.txt                  # stream: show cards one after another
-mtgcat --json -o cards.jsonl               # NDJSON on stdout, also appended to a file
-mtgcat --format csv -o cards.csv           # also yaml, html, json (see "Output formats")
+mtgcat --json -o cards.json                # one JSON array; later runs add to the file's array
+mtgcat --format jsonl -o cards.jsonl       # one JSON object per line (what --json was before v0.0.7)
+mtgcat --format csv -o cards.csv           # also yaml, html (see "Output formats")
+mtgcat --multiple-cards --method both      # every card in view, e.g. a binder page
 mtgcat --confirm                           # ask before each card: Enter accepts, r re-reads
 mtgcat --input photos/                     # recognize saved images (each file = one card)
 mtgcat --input frames/ --sequence          # treat files as consecutive camera frames
@@ -101,9 +106,11 @@ mtgcat devices                             # list cameras
 | `--set` | Also print the set code and collector number of the matched printing (picture matches) |
 | `--link` | Also print the card's Scryfall page |
 | `--price` | Also look up and print the price (printing price, or the spread over all printings) |
-| `--format txt\|json\|yaml\|html\|csv` | Output format, default `txt` (`--json` = `--format json`) |
-| `-o, --output FILE` | Also write the output to FILE (txt, json, yaml, csv append; html is rewritten) |
+| `--format txt\|json\|jsonl\|yaml\|html\|csv` | Output format, default `txt` (`--json` = `--format json`, one array) |
+| `-o, --output FILE` | Also write the output to FILE (txt, json, jsonl, yaml, csv add to it; html is rewritten) |
 | `--unique` | Print each card only the first time it is seen ([details](#unique-cards---unique-off-by-default)) |
+| `--multiple-cards [--max-cards N]` | Find and follow every card in view, not just one ([details](#several-cards-at-once---multiple-cards-off-by-default)) |
+| `--include-price-preview` | Show each recognized card's USD price on the preview (prints no prices; `--price` does) |
 | `--focus auto\|sweep\|N` | Lens focus (default `sweep`; see [Focus](#focus-the-c920-starts-out-blurry-for-close-cards)) |
 | `--preview [ADDR]` | Serve an MJPEG preview of the camera (default `127.0.0.1:8090`) |
 | `--input FILE\|DIR [--sequence]` | Read image files instead of the camera |
@@ -129,6 +136,12 @@ mpv --profile=low-latency --demuxer-lavf-format=mpjpeg --vo=kitty --vo-kitty-use
 `--vo-kitty-use-shm=yes` makes mpv hand frames to kitty through shared memory (much less terminal traffic; local kitty only; drop it over ssh). Add `--vo-kitty-cols=100 --vo-kitty-rows=30` to size the picture. The stream also opens in VLC, `ffplay http://127.0.0.1:8090/` or a browser (`http://127.0.0.1:8090/view`); `/snapshot.jpg` returns a single frame with the overlay, `/raw.jpg` the camera frame as captured (full size, no overlay; handy for collecting test frames).
 
 Outline colours: grey = no card (text only), orange = card found but the picture is blurry/glared/dark so it is not reading, yellow = reading, green = last read was confident. The cyan box is the title strip being read. Top-left text: state, current leading guess with its vote count, last printed name.
+
+`--include-price-preview` adds the card's USD price to the preview (a line `price: Fog: $0.25`, or
+under each card's label with `--multiple-cards`): the printing's price when `--set` knows it exactly, else
+the range over all printings (`$0.25-$14.99`). It looks the price up on Scryfall (cached for a day) even
+for `--unique` repeats, so the overlay always shows the card in view, but it prints nothing; `--price`
+prints prices. Without `--preview` (or `mtgcat mpv|vlc`) it does nothing.
 
 Options: `--preview [ADDR]` (use `0.0.0.0:8090` to share on the LAN; there is no password, so mtgcat warns), `--preview-fps N` (default 10), `--preview-width PX` (default 960). With nobody connected the preview costs nothing; with a viewer it uses roughly 20% of one core in its own thread, and a slow viewer only drops its own frames.
 
@@ -352,46 +365,56 @@ Strix Serenade
   the event; useful to check what `--price` will show.
 - `mtgcat mpv` and `mtgcat vlc` pass `--price` to their reader.
 
-## Output formats (`--format`, v0.0.5)
+## Output formats (`--format`)
 
-`--format txt|json|yaml|html|csv` (default `txt`; `--json` is the same as `--format json`). The format
+`--format txt|json|jsonl|yaml|html|csv` (default `txt`; `--json` is the same as `--format json`). The format
 applies to stdout and to `-o FILE`, and to every event: cards, corrections, prices (`--price`), and the
 picture/title `disagree` and `timeout` events (txt reports those on stderr only). `--set`, `--link` and
 `--price` add their fields in every format. `mtgcat mpv` and `mtgcat vlc` pass `--format` to their reader.
 
 ```
 $ mtgcat --method image --set --link --price --format yaml
----
-event: card
-name: Strix Serenade
-oracle_id: "7ca3aa03-e62d-464a-9111-e754abe17f76"
-score: 0.835
-...
-set: mh3
-collector_number: "71"
-set_confidence: unknown
-scryfall_uri: "https://scryfall.com/card/mh3/71/strix-serenade"
-...
----
-event: price
-name: Strix Serenade
-scope: all_prints
-print_count: 4
-priced_count: 3
-usd_min: 1.85
-usd_max: 4.77
-prices:
-- set: pmh3
-  collector_number: "71p"
-  usd: 1.85
-...
+- event: card
+  name: Strix Serenade
+  oracle_id: "7ca3aa03-e62d-464a-9111-e754abe17f76"
+  score: 0.835
+  ...
+  set: mh3
+  collector_number: "71"
+  set_confidence: unknown
+  scryfall_uri: "https://scryfall.com/card/mh3/71/strix-serenade"
+  ...
+- event: price
+  name: Strix Serenade
+  scope: all_prints
+  print_count: 4
+  priced_count: 3
+  usd_min: 1.85
+  usd_max: 4.77
+  prices:
+  - set: pmh3
+    collector_number: "71p"
+    usd: 1.85
+  ...
 ```
 
-- **json**: one compact object per line (JSONL), exactly as before.
-- **yaml**: a stream of documents, each starting with `---` (`yq`, `python -c 'yaml.safe_load_all'`).
+- **json** (changed in v0.0.7): one JSON array holding every event of the run. On stdout `[` is written
+  at start, the events follow separated by `,` and a newline, and `]` closes the array when the run ends
+  cleanly (end of `--input`, `--once`, `--timeout`, Ctrl-C or `kill`). An `-o` file is a valid array after
+  every event, also if mtgcat is killed with SIGKILL: each event is written over the closing `]`, which
+  is written again after it. Later runs add their events to the same array. An existing `-o` file must be
+  a JSON array (or empty); anything else, such as JSON lines from before v0.0.7, is refused with an error
+  and left untouched: use `--format jsonl` for it, or a new file. For a consumer that reads line by line,
+  use `jsonl` (on stdout an array item is completed by the separator that follows it).
+- **jsonl**: one compact object per line, each flushed as it happens (what `json` was before v0.0.7).
+- **yaml** (changed in v0.0.7): one list; every event is one `- event: ...` item, nested values (the
+  `prices` list) indented under it. There are no `---` documents, so appending more items keeps the file
+  one valid list (`yq '.[]'`, `python -c 'yaml.safe_load'`). An `-o` file in the old form (`---` before
+  each event) is converted to a list first, with a warning; the old file is kept as `FILE.bak`.
   Strings that YAML could misread (`"71"`, `yes`, anything with punctuation) are double-quoted.
-- **csv**: a header row, then one row per event, always the same 35 columns (RFC 4180 quoting; fields
-  that do not apply are empty). `time` is ISO 8601 UTC, `ts` the same instant as Unix seconds; set
+- **csv**: a header row, then one row per event, always the same 35 columns, 37 with `--multiple-cards`
+  (`track` and `bbox` after `session`) (RFC 4180 quoting; fields that do not apply are empty). Appending
+  to a file keeps that file's header; a file without the `track`/`bbox` columns gets them in `detail`. `time` is ISO 8601 UTC, `ts` the same instant as Unix seconds; set
   candidates are joined with `|`; anything without a column of its own (`disagree`, `timeout`) goes to
   `detail` as `key=value`. The per-printing `prices` list is JSON/YAML only. With `-o FILE` the header is
   written once: appending to a csv that already has content adds rows only.
@@ -443,14 +466,63 @@ Shivan Dragon
   session's first name was itself a suppressed repeat, a correction is printed only when the corrected-to
   card is new.
 - **Prices.** A suppressed repeat gets no price lookup and no price line (this saves Scryfall requests).
-- **Across runs.** With `-o FILE` in txt, json, yaml or csv, the cards already in the file are loaded at
-  start, so a list built over several runs stays unique. Lines that cannot be parsed are skipped with a
+- **Across runs.** With `-o FILE` in txt, json, jsonl, yaml or csv, the cards already in the file are
+  loaded at start, so a list built over several runs stays unique. json files can be the array of v0.0.7
+  or JSON lines from older versions (also a cut-off array is read item by item); yaml files a list or the
+  older `---` documents. Lines that cannot be parsed are skipped with a
   warning on stderr. Every card line in the file counts, also a name that a later correction replaced.
   An html `-o` file is rewritten each run, so it is not loaded. `--unique-reset` does not load the file;
   otherwise start fresh with a new file.
 - `-v` notes each suppressed repeat on stderr: `mtgcat: --unique: Counterspell already seen (session 4), not printed`.
   With `--once`, a suppressed repeat does not end the run.
 - `mtgcat mpv` and `mtgcat vlc` pass `--unique` and `--unique-reset` to their reader.
+- With `--multiple-cards` each card in view has its own session, so a correction on one card never
+  affects another.
+
+## Several cards at once (`--multiple-cards`, off by default)
+
+By default mtgcat follows the one most card-like outline in the frame. `--multiple-cards` finds every
+card in view (two side by side, a row, a 3x3 binder page) and follows each one on its own:
+
+```
+$ mtgcat --multiple-cards --method both --format jsonl
+mtgcat: card #1 in view (session 1)
+mtgcat: card #2 in view (session 2)
+{"event":"card","name":"Counterspell",...,"session":1,"track":1,"bbox":[423,207,933,912],...}
+{"event":"card","name":"Shivan Dragon",...,"session":2,"track":2,"bbox":[1026,232,1472,864],...}
+mtgcat: card #2 swapped for a new one (session 3)
+{"event":"card","name":"Wrath of God",...,"session":3,"track":2,"bbox":[1008,222,1473,867],...}
+```
+
+- **Finding the cards.** A full search of the frame for card outlines (0.4-0.7 s at 1080p) runs when
+  no card is being followed, then once a second and soon after a card is lost; in between, the cards
+  already found are followed (about 50 ms a frame). Overlapping outlines are reduced to one card (an art
+  box or a pocket inside a card is not a second card), and an outline holding two or more cards (a 2x2
+  block has a card's shape too) is not a card. Cards may be as small as 1.5% of the frame (a 3x3 page
+  fills about 8% per card). `--max-cards N` (default 9) caps the number.
+- **Each card on its own.** Every card has a number while it stays in view (`#1`, `#2`, ... on the
+  preview, `track` in json/yaml/csv), its own session, votes, corrections and swap detection, exactly as
+  a single card. A card that is not found for `--absent` seconds is gone; one swapped for another in the
+  same place gets a new session. Events carry `track` and `bbox` (x0, y0, x1, y1 in frame pixels);
+  txt prints only the names.
+- **Reading.** Title reads are the slow part, so one card is read per frame: cards without a name first,
+  the one read longest ago first; a card that has a name is read again every 2 seconds for corrections.
+  Each card therefore takes longer than when it is alone. `--method both` is much better here: the
+  picture match does not need the title to be large (on a 3x3 page titles are about 15 px high).
+  Vision-model answers go to the card they were asked for.
+- **Preview.** Each card gets its outline in its state's colour and a label above it: its number and
+  name (green), or its leading guess with votes; with `--include-price-preview` its price on a second
+  line. The top-left panel says how many cards are in view and how many have a name.
+- **Still images** (`--input` without `--sequence`): every card in each image is read; with
+  `--sequence` the files are frames as above.
+- `--unique`, `--price`, `--set`, `--link`, `--once` (stops after the first printed card) and
+  `mtgcat mpv|vlc` (pass the flags through) work as with one card.
+
+Measured on synthetic scenes (`scripts/multicard.py`: 2 cards in pockets, one white-bordered; 2 cards
+with one cut off by the frame edge; 3 and 4 scattered cards; a 3x3 binder page; an empty page and an
+empty desk): every card is found and nothing in the empty scenes. Named with `--method both`: 21 of 22
+(not the card a quarter off the frame edge); with title reads only: 15 of 22 (not the small titles on
+the 3x3 page), none wrong.
 
 ## How models are used
 

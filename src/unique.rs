@@ -13,8 +13,10 @@
 //! A name-only key covers every printing of that card: it is a repeat when the name was seen
 //! under any key, and once recorded it makes every later sighting of that name a repeat.
 //!
-//! `-o FILE` (txt, json, yaml, csv; html is rewritten each run): the cards already in the file
-//! are loaded first, so a list built over several runs stays unique (`--unique-reset` skips that).
+//! `-o FILE` (txt, json, jsonl, yaml, csv; html is rewritten each run): the cards already in the
+//! file are loaded first, so a list built over several runs stays unique (`--unique-reset` skips
+//! that). json files may be an array (0.0.7) or JSON lines (older); yaml files a list (0.0.7) or
+//! `---` documents (older).
 
 use crate::art::SetInfo;
 use crate::catalog::normalize::normalize;
@@ -87,15 +89,16 @@ pub struct Unique {
     seen: HashMap<Key, Origin>,
     /// Names with at least one seen key (for name-only lookups).
     names: HashSet<String>,
-    /// The key this run printed for the card session in view; None when that session printed nothing.
-    session_key: Option<Key>,
+    /// The key this run printed for each card session in view (one with a single card; one per
+    /// tracked card with --multiple-cards); missing when that session printed nothing.
+    session_keys: HashMap<u64, Key>,
     pub suppressed: u64,
     pub preloaded: usize,
 }
 
 impl Unique {
     pub fn new(by_set: bool) -> Self {
-        Unique { by_set, seen: HashMap::new(), names: HashSet::new(), session_key: None, suppressed: 0, preloaded: 0 }
+        Unique { by_set, seen: HashMap::new(), names: HashSet::new(), session_keys: HashMap::new(), suppressed: 0, preloaded: 0 }
     }
 
     fn is_seen(&self, k: &Key) -> bool {
@@ -123,20 +126,37 @@ impl Unique {
         self.by_set
     }
 
-    /// A new card session starts (card placed, or swapped in), or the card left.
+    /// A new card session starts (card placed, or swapped in), or the card left (single card:
+    /// forgets every session).
     pub fn new_session(&mut self) {
-        self.session_key = None;
+        self.session_keys.clear();
     }
 
-    /// A `card` event for the session in view.
+    /// One tracked card's session ended (--multiple-cards).
+    pub fn end_session(&mut self, session: u64) {
+        self.session_keys.remove(&session);
+    }
+
+    /// A `card` event for the (single) session in view.
+    #[cfg(test)]
     pub fn card(&mut self, k: Key) -> Decision {
+        self.card_in(0, k)
+    }
+
+    /// A `card` event for card session `session`.
+    pub fn card_in(&mut self, session: u64, k: Key) -> Decision {
         if self.is_seen(&k) {
             self.suppressed += 1;
             return Decision::Suppress;
         }
         self.insert(k.clone(), Origin::Run(1));
-        self.session_key = Some(k);
+        self.session_keys.insert(session, k);
         Decision::Emit
+    }
+
+    #[cfg(test)]
+    pub fn corrected(&mut self, k: Key, previous: &str) -> Decision {
+        self.corrected_in(0, k, previous)
     }
 
     /// A `corrected` event for the session in view: the card printed (or suppressed) for this
@@ -148,14 +168,14 @@ impl Unique {
     /// The corrected-to card counts as seen. The wrong card is forgotten when it was printed only
     /// by this session in this run (not loaded from the -o file), so it can print if it really
     /// appears later.
-    pub fn corrected(&mut self, k: Key, previous: &str) -> Decision {
-        let printed_here = self.session_key.is_some();
+    pub fn corrected_in(&mut self, session: u64, k: Key, previous: &str) -> Decision {
+        let printed_here = self.session_keys.contains_key(&session);
         if !printed_here && self.is_seen(&k) {
             self.suppressed += 1;
             return Decision::Suppress;
         }
         let prev = normalize(previous);
-        if let Some(old) = self.session_key.clone() {
+        if let Some(old) = self.session_keys.get(&session).cloned() {
             if old.name() == prev && old != k {
                 if let Some(o) = self.seen.get_mut(&old) {
                     match o {
@@ -171,7 +191,7 @@ impl Unique {
             Some(Origin::File) => {}
             None => self.insert(k.clone(), Origin::Run(1)),
         }
-        self.session_key = Some(k);
+        self.session_keys.insert(session, k);
         Decision::Emit
     }
 
@@ -222,7 +242,7 @@ fn warn(w: &mut Vec<String>, what: &str, n: usize, line: &str) {
 fn parse_events(text: &str, format: Format) -> (Vec<FileEvent>, Vec<String>) {
     match format {
         Format::Txt => parse_txt(text),
-        Format::Json => parse_json(text),
+        Format::Json | Format::Jsonl => parse_json(text),
         Format::Yaml => parse_yaml(text),
         Format::Csv => parse_csv(text),
         Format::Html => (Vec::new(), Vec::new()),
@@ -316,20 +336,35 @@ fn event_from_map(m: &serde_json::Map<String, serde_json::Value>) -> Option<File
 fn parse_json(text: &str) -> (Vec<FileEvent>, Vec<String>) {
     let mut out = Vec::new();
     let mut warns = Vec::new();
+    let take = |v: serde_json::Value, what: &str, n: usize, src: &str, out: &mut Vec<FileEvent>, warns: &mut Vec<String>| match v {
+        serde_json::Value::Object(m) => {
+            let is_card = matches!(m.get("event").and_then(|v| v.as_str()), Some("card" | "corrected"));
+            match event_from_map(&m) {
+                Some(e) => out.push(e),
+                None if is_card => warn(warns, &format!("json card {what} without a name"), n, src),
+                None => {}
+            }
+        }
+        _ => warn(warns, &format!("json {what} (not an object)"), n, src),
+    };
+    // 0.0.7 and later: one array
+    if text.trim_start().starts_with('[') {
+        if let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(text) {
+            for (i, v) in items.into_iter().enumerate() {
+                let src = v.to_string();
+                take(v, "item", i + 1, &src, &mut out, &mut warns);
+            }
+            return (out, warns);
+        }
+        // a damaged array (e.g. cut off): read it item by item, one per line, as mtgcat writes it
+    }
     for (i, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
+        let t = line.trim().trim_start_matches('[').trim_start_matches(',').trim_end_matches(']').trim_end_matches(',').trim();
+        if t.is_empty() {
             continue;
         }
-        match serde_json::from_str::<serde_json::Value>(line) {
-            Ok(serde_json::Value::Object(m)) => {
-                let is_card = matches!(m.get("event").and_then(|v| v.as_str()), Some("card" | "corrected"));
-                match event_from_map(&m) {
-                    Some(e) => out.push(e),
-                    None if is_card => warn(&mut warns, "json card line without a name", i + 1, line),
-                    None => {}
-                }
-            }
-            Ok(_) => warn(&mut warns, "json line (not an object)", i + 1, line),
+        match serde_json::from_str::<serde_json::Value>(t) {
+            Ok(v) => take(v, "line", i + 1, line, &mut out, &mut warns),
             Err(_) => warn(&mut warns, "malformed json line", i + 1, line),
         }
     }
@@ -351,34 +386,50 @@ fn yaml_unquote(v: &str) -> String {
     v.to_string()
 }
 
-/// Reads the flat `key: value` documents mtgcat writes (`---` separated). Nested lists
-/// (indented or `- ` lines) are ignored.
+/// Reads the events mtgcat writes: one list of `- event: ...` items (0.0.7 and later) or `---`
+/// separated documents (older). Only the top-level `key: value` pairs of each event are read;
+/// nested lists (the prices) are skipped.
 fn parse_yaml(text: &str) -> (Vec<FileEvent>, Vec<String>) {
     let mut out = Vec::new();
     let mut warns = Vec::new();
+    let documents = text.lines().any(|l| l.trim_end() == "---");
     let mut docs: Vec<(usize, serde_json::Map<String, serde_json::Value>)> = vec![(0, Default::default())];
+    let put = |docs: &mut Vec<(usize, serde_json::Map<String, serde_json::Value>)>, kv: &str| {
+        if let Some((k, v)) = kv.split_once(':') {
+            if !k.contains(' ') || (k.starts_with('"') && k.ends_with('"')) {
+                docs.last_mut().unwrap().1.insert(k.trim_matches('"').to_string(), serde_json::Value::String(yaml_unquote(v)));
+            }
+        }
+    };
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim_end_matches('\r');
         if line.trim() == "---" || line.trim() == "..." {
             docs.push((i + 1, Default::default()));
             continue;
         }
-        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') || line.starts_with('-') || line.starts_with('#') {
+        if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((k, v)) = line.split_once(':') {
-            if !k.contains(' ') || (k.starts_with('"') && k.ends_with('"')) {
-                docs.last_mut().unwrap().1.insert(k.trim_matches('"').to_string(), serde_json::Value::String(yaml_unquote(v)));
+        if documents {
+            // a document: top-level keys start in column 0
+            if !(line.starts_with(' ') || line.starts_with('\t') || line.starts_with('-')) {
+                put(&mut docs, line);
+            }
+        } else if let Some(rest) = line.strip_prefix("- ") {
+            // a list item starts: its first key is on this line
+            docs.push((i + 1, Default::default()));
+            put(&mut docs, rest);
+        } else if let Some(rest) = line.strip_prefix("  ") {
+            if !rest.starts_with(' ') && !rest.starts_with('-') {
+                put(&mut docs, rest);
             }
         }
     }
     for (n, m) in docs {
         let is_card = matches!(m.get("event").and_then(|v| v.as_str()), Some("card" | "corrected"));
         match event_from_map(&m) {
-            Some(e) => {
-                out.push(e);
-            }
-            None if is_card => warns.push(format!("--unique: yaml document at line {} skipped: card without a name", n + 1)),
+            Some(e) => out.push(e),
+            None if is_card => warns.push(format!("--unique: yaml event at line {} skipped: card without a name", n + 1)),
             None => {}
         }
     }
@@ -621,6 +672,54 @@ mod tests {
         let w = u.preload(&p, Format::Json).unwrap();
         assert_eq!(w.len(), 3, "{w:?}");
         assert_eq!(u.seen_keys(), vec!["fog", "opt", "shock (m21 #159)"]);
+    }
+
+    #[test]
+    fn preload_json_array_and_a_cut_off_array() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.json");
+        std::fs::write(&p, "[\n{\"event\":\"card\",\"name\":\"Fog\",\"session\":1},\n{\"event\":\"price\",\"name\":\"Fog\"},\n{\"event\":\"card\",\"name\":\"Shock\",\"set\":\"m21\",\"collector_number\":\"159\",\"set_confidence\":\"exact\"},\n7\n]\n").unwrap();
+        let mut u = Unique::new(true);
+        let w = u.preload(&p, Format::Json).unwrap();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(u.seen_keys(), vec!["fog", "shock (m21 #159)"]);
+        // cut off in the middle of an item (a kill during a write)
+        std::fs::write(&p, "[\n{\"event\":\"card\",\"name\":\"Fog\"},\n{\"event\":\"card\",\"name\":\"Opt\"},\n{\"event\":\"ca").unwrap();
+        let mut u = Unique::new(false);
+        let w = u.preload(&p, Format::Json).unwrap();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(u.seen_keys(), vec!["fog", "opt"]);
+        // JSON lines through --format jsonl
+        std::fs::write(&p, "{\"event\":\"card\",\"name\":\"Fog\"}\n{\"event\":\"corrected\",\"name\":\"Opt\",\"previous\":\"Fog\"}\n").unwrap();
+        let mut u = Unique::new(false);
+        u.preload(&p, Format::Jsonl).unwrap();
+        assert_eq!(u.seen_keys(), vec!["fog", "opt"]);
+    }
+
+    #[test]
+    fn preload_yaml_list() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.yaml");
+        std::fs::write(&p, "- event: card\n  name: Fog\n  session: 1\n- event: price\n  name: Fog\n  prices:\n  - set: m10\n    name: Not A Card\n    collector_number: \"1\"\n- event: card\n  name: \"B.F.M. (Big Furry Monster)\"\n  set: unh\n  collector_number: \"120\"\n  set_confidence: exact\n  session: 2\n- event: card\n  session: 3\n").unwrap();
+        let mut u = Unique::new(true);
+        let w = u.preload(&p, Format::Yaml).unwrap();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(u.seen_keys(), vec!["b f m big furry monster (unh #120)", "fog"]);
+    }
+
+    #[test]
+    fn sessions_are_separate_with_several_cards() {
+        let mut u = Unique::new(false);
+        assert_eq!(u.card_in(1, name("Fog")), Decision::Emit);
+        assert_eq!(u.card_in(2, name("Opt")), Decision::Emit);
+        // session 1 is corrected: Fog is forgotten, Opt (session 2) is untouched
+        assert_eq!(u.corrected_in(1, name("Frogmite"), "Fog"), Decision::Emit);
+        assert_eq!(u.seen_keys(), vec!["frogmite", "opt"]);
+        // session 3 printed nothing (a repeat); its correction to a seen card is not printed
+        assert_eq!(u.card_in(3, name("Opt")), Decision::Suppress);
+        assert_eq!(u.corrected_in(3, name("Frogmite"), "Opt"), Decision::Suppress);
+        u.end_session(1);
+        assert_eq!(u.corrected_in(1, name("Fog"), "Frogmite"), Decision::Emit, "an ended session printed nothing: Fog is new");
     }
 
     #[test]

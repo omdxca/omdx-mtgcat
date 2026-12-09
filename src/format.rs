@@ -2,13 +2,16 @@
 // Copyright (C) 2026 Ryan Warren
 // See LICENSE and NOTICE for details.
 
-//! Output formats (`--format txt|json|yaml|html|csv`).
+//! Output formats (`--format txt|json|jsonl|yaml|html|csv`).
 //!
 //! Every event (card, corrected, price, disagree, timeout) is first a JSON object (an insertion
 //! ordered map); the writers here turn it into one chunk of output:
 //!
-//! - json: one compact object per line (JSONL);
-//! - yaml: one document per event, each starting with `---`;
+//! - json: one JSON array; each event is one compact object in it (the array is opened and closed
+//!   by `output.rs`, which keeps an `-o` file a valid array after every event);
+//! - jsonl: one compact object per line (what `json` was before 0.0.7);
+//! - yaml: one top-level sequence; each event is one `- event: ...` item, so appending more items
+//!   keeps a file valid;
 //! - csv: one row per event under a header with fixed columns (RFC 4180 quoting);
 //! - html: one `<tr>` per event inside a page whose header is written first and whose end is
 //!   written by [`footer`] when the run ends cleanly.
@@ -21,18 +24,20 @@ use serde_json::{Map, Value};
 pub enum Format {
     Txt,
     Json,
+    Jsonl,
     Yaml,
     Html,
     Csv,
 }
 
 impl Format {
-    pub const NAMES: &'static str = "txt, json, yaml, html or csv";
+    pub const NAMES: &'static str = "txt, json, jsonl, yaml, html or csv";
 
     pub fn parse(s: &str) -> Option<Format> {
         Some(match s.to_ascii_lowercase().as_str() {
             "txt" | "text" => Format::Txt,
             "json" => Format::Json,
+            "jsonl" | "ndjson" => Format::Jsonl,
             "yaml" | "yml" => Format::Yaml,
             "html" => Format::Html,
             "csv" => Format::Csv,
@@ -87,9 +92,25 @@ pub const CSV_COLUMNS: &[&str] = &[
     "detail",
 ];
 
+/// `--multiple-cards` adds these after `session`.
+pub const CSV_MULTI_COLUMNS: &[&str] = &["track", "bbox"];
+
+/// The CSV columns: the default ones, with `track` and `bbox` after `session` for
+/// --multiple-cards.
+pub fn csv_columns(multi: bool) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for c in CSV_COLUMNS {
+        v.push(c.to_string());
+        if multi && *c == "session" {
+            v.extend(CSV_MULTI_COLUMNS.iter().map(|s| s.to_string()));
+        }
+    }
+    v
+}
+
 /// Fields that have a column of their own (or are deliberately left out of `detail`).
-fn is_listed(k: &str) -> bool {
-    CSV_COLUMNS.contains(&k) || matches!(k, "prices" | "set_exact" | "eur_min" | "eur_max" | "eur_foil_min" | "eur_foil_max" | "tix_min" | "tix_max" | "usd_etched_min" | "usd_etched_max")
+fn is_listed(k: &str, cols: &[String]) -> bool {
+    cols.iter().any(|c| c == k) || matches!(k, "prices" | "set_exact" | "eur_min" | "eur_max" | "eur_foil_min" | "eur_foil_max" | "tix_min" | "tix_max" | "usd_etched_min" | "usd_etched_max")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -139,17 +160,37 @@ fn scalar(v: &Value) -> String {
 }
 
 pub fn csv_header() -> String {
-    format!("{}\n", CSV_COLUMNS.join(","))
+    csv_header_for(&csv_columns(false))
 }
 
+pub fn csv_header_for(cols: &[String]) -> String {
+    format!("{}\n", cols.join(","))
+}
+
+#[cfg(test)]
 pub fn csv_row(r: &Row) -> String {
+    csv_row_for(r, &csv_columns(false))
+}
+
+/// The bounding box as `x0 y0 x1 y1`.
+fn bbox_text(v: &Value) -> String {
+    v.as_array().map(|a| a.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+pub fn csv_row_for(r: &Row, cols: &[String]) -> String {
     let f = &r.fields;
-    let detail = f.iter().filter(|(k, v)| !is_listed(k) && !v.is_object() && !v.is_array()).map(|(k, v)| format!("{k}={}", scalar(v))).collect::<Vec<_>>().join("; ");
-    let cells: Vec<String> = CSV_COLUMNS
+    let detail = f
         .iter()
-        .map(|c| match *c {
+        .filter(|(k, v)| !is_listed(k, cols) && ((!v.is_object() && !v.is_array()) || *k == "bbox"))
+        .map(|(k, v)| format!("{k}={}", if k == "bbox" { bbox_text(v) } else { scalar(v) }))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let cells: Vec<String> = cols
+        .iter()
+        .map(|c| match c.as_str() {
             "time" => csv_field(&time_of(f)),
             "detail" => csv_field(&detail),
+            "bbox" => csv_field(&f.get("bbox").map(bbox_text).unwrap_or_default()),
             k => f.get(k).map(|v| csv_field(&scalar(v))).unwrap_or_default(),
         })
         .collect();
@@ -220,11 +261,41 @@ fn yaml_write(v: &Value, indent: usize, out: &mut String) {
     }
 }
 
-/// One YAML document (starts with `---`).
-pub fn yaml_doc(r: &Row) -> String {
-    let mut s = String::from("---\n");
-    yaml_write(&Value::Object(r.fields.clone()), 0, &mut s);
+/// One item of the top-level YAML sequence: `- event: card` and the other keys indented by two.
+pub fn yaml_item(r: &Row) -> String {
+    let mut s = String::new();
+    yaml_write(&Value::Array(vec![Value::Object(r.fields.clone())]), 0, &mut s);
     s
+}
+
+/// Old (before 0.0.7) multi-document YAML (`---` before every event) as one sequence: each
+/// document's lines are indented by two and its first line starts with `- `. None when the text
+/// has no `---` documents.
+pub fn yaml_docs_to_sequence(text: &str) -> Option<String> {
+    if !text.lines().any(|l| l.trim_end() == "---") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut first = false;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim_end() == "---" {
+            first = true;
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if first {
+            out.push_str("- ");
+            first = false;
+        } else {
+            out.push_str("  ");
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -333,9 +404,11 @@ pub fn footer(f: Format) -> String {
 /// One event as output text (always ends with a newline). Not for txt.
 pub fn render(f: Format, r: &Row) -> String {
     match f {
-        Format::Json => format!("{}\n", Value::Object(r.fields.clone())),
-        Format::Yaml => yaml_doc(r),
-        Format::Csv => csv_row(r),
+        // The array punctuation (`[`, `,`, `]`) is written by the output, not here.
+        Format::Json => Value::Object(r.fields.clone()).to_string(),
+        Format::Jsonl => format!("{}\n", Value::Object(r.fields.clone())),
+        Format::Yaml => yaml_item(r),
+        Format::Csv => csv_row_for(r, &csv_columns(false)),
         Format::Html => html_row(r),
         Format::Txt => String::new(),
     }
@@ -392,6 +465,20 @@ mod tests {
     }
 
     #[test]
+    fn csv_multi_columns() {
+        let cols = csv_columns(true);
+        let i = cols.iter().position(|c| c == "session").unwrap();
+        assert_eq!(&cols[i + 1..i + 3], ["track", "bbox"]);
+        let r = row(json!({"event":"card","name":"Fog","session":3,"track":2,"bbox":[10,20,300,400],"ts":1.0}));
+        let line = csv_row_for(&r, &cols);
+        assert!(line.contains(",card,3,2,10 20 300 400,Fog,"), "{line}");
+        assert_eq!(line.matches(',').count(), cols.len() - 1);
+        // a file with the old header: track and bbox go to detail
+        let old = csv_row_for(&r, &csv_columns(false));
+        assert!(old.trim_end().ends_with("track=2; bbox=10 20 300 400"), "{old}");
+    }
+
+    #[test]
     fn csv_price_row_disagree_and_escaping() {
         let p = row(json!({"event":"price","session":1,"name":"\"Ach! Hans, Run!\"","scope":"all_prints","print_count":23,"priced_count":20,"usd_min":0.25,"usd_max":14.99,"usd_foil_min":0.6,"usd_foil_max":40.0,"prices":[{"set":"x"}],"ts":1.0}));
         let line = csv_row(&p);
@@ -405,23 +492,45 @@ mod tests {
     }
 
     #[test]
-    fn yaml_documents() {
-        let d = yaml_doc(&card());
-        assert!(d.starts_with("---\nevent: card\nname: Strix Serenade\n"), "{d}");
-        assert!(d.contains("collector_number: \"71\"\n"), "numeric-looking strings are quoted: {d}");
-        assert!(d.contains("set: mh3\n") && d.contains("set_exact: false\n") && d.contains("score: 0.719\n"));
-        assert!(d.contains("scryfall_uri: \"https://scryfall.com/card/mh3/71/strix-serenade\"\n"), "{d}");
-        let q = yaml_doc(&row(json!({"name":"Urza's Tower","previous":"yes","tricky":"a: b","empty":[],"none":null})));
-        assert_eq!(q, "---\nname: \"Urza's Tower\"\nprevious: \"yes\"\ntricky: \"a: b\"\nempty: []\nnone: null\n");
+    fn yaml_items() {
+        let d = yaml_item(&card());
+        assert!(d.starts_with("- event: card\n  name: Strix Serenade\n"), "{d}");
+        assert!(d.contains("  collector_number: \"71\"\n"), "numeric-looking strings are quoted: {d}");
+        assert!(d.contains("  set: mh3\n") && d.contains("  set_exact: false\n") && d.contains("  score: 0.719\n"));
+        assert!(d.contains("  scryfall_uri: \"https://scryfall.com/card/mh3/71/strix-serenade\"\n"), "{d}");
+        assert!(!d.contains("---"));
+        let q = yaml_item(&row(json!({"name":"Urza's Tower","previous":"yes","tricky":"a: b","empty":[],"none":null})));
+        assert_eq!(q, "- name: \"Urza's Tower\"\n  previous: \"yes\"\n  tricky: \"a: b\"\n  empty: []\n  none: null\n");
+        // two items one after the other are one valid sequence
+        let two = format!("{d}{q}");
+        let docs = yaml_rust2::YamlLoader::load_from_str(&two).unwrap();
+        assert_eq!(docs.len(), 1);
+        let seq = docs[0].as_vec().unwrap();
+        assert_eq!(seq.len(), 2);
+        assert_eq!(seq[0]["name"].as_str(), Some("Strix Serenade"));
+        assert_eq!(seq[1]["previous"].as_str(), Some("yes"));
+    }
+
+    #[test]
+    fn old_yaml_documents_become_a_sequence() {
+        let old = "---\nevent: card\nname: Fog\n---\nevent: price\nname: Fog\nprices:\n- set: m10\n  usd: 0.1\n";
+        let new = yaml_docs_to_sequence(old).unwrap();
+        assert_eq!(new, "- event: card\n  name: Fog\n- event: price\n  name: Fog\n  prices:\n  - set: m10\n    usd: 0.1\n");
+        let docs = yaml_rust2::YamlLoader::load_from_str(&new).unwrap();
+        assert_eq!(docs[0].as_vec().unwrap().len(), 2);
+        assert_eq!(docs[0][1]["prices"][0]["usd"].as_f64(), Some(0.1));
+        assert!(yaml_docs_to_sequence("- event: card\n  name: Fog\n").is_none());
     }
 
     #[test]
     fn yaml_nested_prices() {
         let r = row(json!({"event":"price","scope":"all_prints","prices":[{"set":"mh3","collector_number":"71","usd":2.03},{"set":"pmh3","collector_number":"71p","usd_foil":5.78}],"ts":2.5}));
         assert_eq!(
-            yaml_doc(&r),
-            "---\nevent: price\nscope: all_prints\nprices:\n- set: mh3\n  collector_number: \"71\"\n  usd: 2.03\n- set: pmh3\n  collector_number: \"71p\"\n  usd_foil: 5.78\nts: 2.5\n"
+            yaml_item(&r),
+            "- event: price\n  scope: all_prints\n  prices:\n  - set: mh3\n    collector_number: \"71\"\n    usd: 2.03\n  - set: pmh3\n    collector_number: \"71p\"\n    usd_foil: 5.78\n  ts: 2.5\n"
         );
+        let docs = yaml_rust2::YamlLoader::load_from_str(&yaml_item(&r)).unwrap();
+        assert_eq!(docs[0][0]["prices"][1]["collector_number"].as_str(), Some("71p"));
     }
 
     #[test]
@@ -462,15 +571,19 @@ mod tests {
     }
 
     #[test]
-    fn json_is_one_line() {
+    fn json_item_and_jsonl_line() {
         let s = render(Format::Json, &card());
-        assert!(s.ends_with("}\n") && s.matches('\n').count() == 1 && s.starts_with("{\"event\":\"card\",\"name\":\"Strix Serenade\""), "{s}");
+        assert!(s.ends_with('}') && !s.contains('\n') && s.starts_with("{\"event\":\"card\",\"name\":\"Strix Serenade\""), "{s}");
+        let l = render(Format::Jsonl, &card());
+        assert_eq!(l, format!("{s}\n"));
     }
 
     #[test]
     fn parse_names() {
         assert_eq!(Format::parse("YAML"), Some(Format::Yaml));
         assert_eq!(Format::parse("txt"), Some(Format::Txt));
+        assert_eq!(Format::parse("jsonl"), Some(Format::Jsonl));
+        assert_eq!(Format::parse("ndjson"), Some(Format::Jsonl));
         assert_eq!(Format::parse("mjpg"), None);
     }
 }

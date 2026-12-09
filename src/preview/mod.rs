@@ -219,6 +219,7 @@ pub fn render(hub: &Hub, kind: RawKind, data: &[u8]) -> Option<Vec<u8>> {
     let mut ov = hub.overlay.lock().unwrap().clone();
     if ov.updated.elapsed() > Duration::from_secs(6) {
         ov.quad = None; // pipeline is not updating (stalled); don't show a stale outline
+        ov.cards.clear();
     }
     let k = (full_w as f32 / hub.cfg.width as f32).round() as u32;
     if k > 1 {

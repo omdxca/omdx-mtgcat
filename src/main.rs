@@ -13,6 +13,7 @@ mod link;
 mod pipeline;
 mod price;
 mod preview;
+mod multi;
 mod read;
 mod stream;
 mod tracker;
@@ -372,7 +373,7 @@ fn real_main() -> Result<i32> {
         }
         unique = Some(u);
     }
-    let mut out = output::Output::new(out_format, run_args.output.as_deref())?;
+    let mut out = output::Output::open(out_format, run_args.output.as_deref(), run_args.multiple_cards)?;
     let started = Instant::now();
     let mut p = pipeline::Pipeline::new(&cat, run_args.clone())?;
     if run_args.preview.is_some() && run_args.input.is_some() {

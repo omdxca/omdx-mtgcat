@@ -91,7 +91,7 @@ pub struct ArtHit {
 impl Attempt {
     /// Title reads: fuzzy-match score. Picture matches: lead over the runner-up
     /// (1 - runner-up inliers / best inliers).
-    fn score(&self) -> f32 {
+    pub(crate) fn score(&self) -> f32 {
         match (&self.matched, &self.art) {
             (Some(m), _) => m.score(),
             (None, Some(h)) if h.inliers > 0 => 1.0 - h.runner_up as f32 / h.inliers as f32,
@@ -424,6 +424,11 @@ impl<'a> Pipeline<'a> {
     /// The vision model's answer for card session `tag`, if one is ready
     /// (`wait`: block until the request in flight finishes).
     pub fn poll_vlm(&mut self, tag: u64, wait: bool) -> Option<Attempt> {
+        self.poll_vlm_any(wait).filter(|(t, _)| *t == tag).map(|(_, a)| a)
+    }
+
+    /// The vision model's answer if one is ready, with the session tag it was asked for.
+    pub fn poll_vlm_any(&mut self, wait: bool) -> Option<(u64, Attempt)> {
         let d = self.vlm.as_mut()?.poll(wait)?;
         let r = match d.res {
             Ok(r) => r,
@@ -434,9 +439,6 @@ impl<'a> Pipeline<'a> {
         };
         self.stats.vlm_calls += 1;
         self.stats.vlm_ms += r.millis;
-        if d.tag != tag {
-            return None; // a different card by now
-        }
         // No word-prefix leniency: a VLM doesn't add OCR junk, but it
         // can invent a plausible name ("Ghastly Golem" must not
         // become the real card "Ghastly").
@@ -445,10 +447,10 @@ impl<'a> Pipeline<'a> {
         if self.args.verbose >= 1 {
             eprintln!("mtgcat: vlm read {:?} in {} ms -> score {:.3} margin {:.3}", r.text, r.millis, m.score(), m.margin());
         }
-        Some(Attempt { orient: d.orient, crop: d.crop, reject: None, vlm_ok: true, sharpness: 0.0, read: Some(r), matched: Some(m), confident, art: None })
+        Some((d.tag, Attempt { orient: d.orient, crop: d.crop, reject: None, vlm_ok: true, sharpness: 0.0, read: Some(r), matched: Some(m), confident, art: None }))
     }
 
-    fn debug_save(&mut self, card: &RgbImage, a: Option<&Attempt>) {
+    pub(crate) fn debug_save(&mut self, card: &RgbImage, a: Option<&Attempt>) {
         let Some(d) = self.args.debug_dir.clone() else { return };
         self.debug_n += 1;
         let n = self.debug_n;
@@ -480,20 +482,20 @@ impl<'a> Pipeline<'a> {
     }
 }
 
-fn whole_is_card(img: &RgbImage) -> bool {
+pub(crate) fn whole_is_card(img: &RgbImage) -> bool {
     let ar = img.height() as f32 / img.width() as f32;
     (ar / CARD_ASPECT - 1.0).abs() < 0.06
 }
 
 /// `--link`: the page of the matched printing when a picture matched this card, else the card's own page.
-fn link_for(cat: &Catalog, id: &CardIdentity, a: &Attempt) -> String {
+pub(crate) fn link_for(cat: &Catalog, id: &CardIdentity, a: &Attempt) -> String {
     match a.art.as_ref().filter(|h| h.id.name == id.name) {
         Some(h) => crate::link::print_url(&h.print.set, &h.print.collector_number, &h.print.name),
         None => cat.card_url(id),
     }
 }
 
-fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a: &'b Attempt, votes: u32, session: u64, source: Option<&'b str>, want_set: bool, link: Option<String>) -> Record<'b> {
+pub(crate) fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a: &'b Attempt, votes: u32, session: u64, source: Option<&'b str>, want_set: bool, link: Option<String>) -> Record<'b> {
     let pic = a.art.as_ref().filter(|h| h.id.name == id.name);
     Record {
         scryfall_uri: link,
@@ -510,13 +512,15 @@ fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a
         reader: a.read.as_ref().map_or(if a.method() == "image" { "image" } else { "none" }, |r| r.reader),
         orient: a.orient.name(),
         session,
+        track: None,
+        bbox: None,
         source,
         ts: (now_ts() * 1000.0).round() / 1000.0,
     }
 }
 
 /// Prompt on stderr / read stdin. Returns true to accept.
-fn confirm(name: &str) -> bool {
+pub(crate) fn confirm(name: &str) -> bool {
     eprint!("mtgcat: {name}?  [Enter = accept, r = re-read] ");
     let mut s = String::new();
     match std::io::stdin().lock().read_line(&mut s) {
@@ -525,17 +529,24 @@ fn confirm(name: &str) -> bool {
     }
 }
 
-/// A card that was printed and is waiting for its price (`--price`).
-struct PriceMeta {
-    session: u64,
-    name: String,
-    oracle_id: String,
-    link: Option<String>,
-    source: Option<String>,
+/// A card that was printed and is waiting for its price (`--price`), or whose price the preview
+/// shows (`--include-price-preview`).
+pub(crate) struct PriceMeta {
+    pub session: u64,
+    pub name: String,
+    pub oracle_id: String,
+    pub link: Option<String>,
+    pub source: Option<String>,
+    /// Write a `price` event (--price); false: for the preview only.
+    pub print: bool,
 }
 
-/// `--price`: lookups run on a worker thread; answers are printed as `price` events when they arrive.
-struct PriceCtx {
+/// A price for the preview: (card session, card name, short USD text).
+pub(crate) type PreviewPrice = (u64, String, String);
+
+/// `--price`: lookups run on a worker thread; answers are printed as `price` events when they
+/// arrive. `--include-price-preview`: answers also go to the preview.
+pub(crate) struct PriceCtx {
     svc: PriceService,
     meta: std::collections::HashMap<u64, PriceMeta>,
     next: u64,
@@ -543,7 +554,7 @@ struct PriceCtx {
 }
 
 impl PriceCtx {
-    fn new(a: &RunArgs) -> Self {
+    pub(crate) fn new(a: &RunArgs) -> Self {
         let cache = match a.price_cache.as_deref() {
             Some("none") => None,
             Some(d) => Some(std::path::PathBuf::from(d)),
@@ -552,17 +563,20 @@ impl PriceCtx {
         PriceCtx { svc: PriceService::start(PriceClient::new(cache)), meta: Default::default(), next: 0, quiet: a.quiet }
     }
 
-    fn submit(&mut self, lookup: price::Lookup, meta: PriceMeta) {
+    pub(crate) fn submit(&mut self, lookup: price::Lookup, meta: PriceMeta) {
         self.next += 1;
         self.meta.insert(self.next, meta);
         self.svc.submit(Job { tag: self.next, lookup });
     }
 
-    fn emit(&mut self, out: &mut Output, done: Vec<Done>) -> Result<()> {
+    fn emit(&mut self, out: &mut Output, done: Vec<Done>) -> Result<Vec<PreviewPrice>> {
+        let mut shown = Vec::new();
         for d in done {
             let Some(m) = self.meta.remove(&d.job.tag) else { continue };
             match d.result {
+                Ok(report) if !m.print => shown.push((m.session, m.name.clone(), report.short_usd())),
                 Ok(report) => {
+                    shown.push((m.session, m.name.clone(), report.short_usd()));
                     let text = report.text();
                     out.emit_price(&PriceEvent {
                         event: "price",
@@ -576,7 +590,7 @@ impl PriceCtx {
                         text: &text,
                     })?;
                 }
-                Err(e) if d.silent => {
+                Err(e) if d.silent || !m.print => {
                     let _ = e;
                 }
                 Err(e) => {
@@ -586,24 +600,28 @@ impl PriceCtx {
                 }
             }
         }
-        Ok(())
+        Ok(shown)
     }
 
-    fn poll(&mut self, out: &mut Output) -> Result<()> {
+    pub(crate) fn poll(&mut self, out: &mut Output) -> Result<Vec<PreviewPrice>> {
         let d = self.svc.poll();
         self.emit(out, d)
     }
 
-    fn drain(&mut self, out: &mut Output) -> Result<()> {
+    pub(crate) fn drain(&mut self, out: &mut Output) -> Result<()> {
+        // Only lookups that print are waited for.
+        if self.meta.values().all(|m| !m.print) {
+            return Ok(());
+        }
         let idle = if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) { 3 } else { 12 };
         let d = self.svc.drain(Duration::from_secs(idle));
-        self.emit(out, d)
+        self.emit(out, d).map(|_| ())
     }
 }
 
 /// What to look up for a printed card: the printing when a picture match named it exactly and
 /// `--set` is on, else every printing (the spread).
-fn price_lookup(a: &RunArgs, id: &CardIdentity, att: &Attempt) -> price::Lookup {
+pub(crate) fn price_lookup(a: &RunArgs, id: &CardIdentity, att: &Attempt) -> price::Lookup {
     let print = att
         .art
         .as_ref()
@@ -615,12 +633,17 @@ fn price_lookup(a: &RunArgs, id: &CardIdentity, att: &Attempt) -> price::Lookup 
 
 /// `--unique`: true when this card or corrected event is a repeat and must not be written
 /// (nor priced). `previous` is set for corrections.
-fn suppressed(unique: Option<&mut Unique>, rec: &Record, previous: Option<&str>, verbose: u8) -> bool {
+/// --include-price-preview with a preview to show it on.
+pub(crate) fn preview_prices(p: &Pipeline) -> bool {
+    p.args.include_price_preview && p.preview.is_some()
+}
+
+pub(crate) fn suppressed(unique: Option<&mut Unique>, rec: &Record, previous: Option<&str>, verbose: u8) -> bool {
     let Some(u) = unique else { return false };
     let key = key_of(&rec.id.name, u.by_set(), rec.set);
     let d = match previous {
-        Some(prev) => u.corrected(key.clone(), prev),
-        None => u.card(key.clone()),
+        Some(prev) => u.corrected_in(rec.session, key.clone(), prev),
+        None => u.card_in(rec.session, key.clone()),
     };
     if d == Decision::Suppress {
         if verbose >= 1 {
@@ -634,8 +657,8 @@ fn suppressed(unique: Option<&mut Unique>, rec: &Record, previous: Option<&str>,
 }
 
 pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, unique: Option<&mut Unique>) -> Result<i32> {
-    let mut prices = p.args.price.then(|| PriceCtx::new(&p.args));
-    let r = run_loop(p, src, out, live, &mut prices, unique);
+    let mut prices = (p.args.price || preview_prices(p)).then(|| PriceCtx::new(&p.args));
+    let r = if p.args.multiple_cards { crate::multi::run_loop(p, src, out, live, &mut prices, unique) } else { run_loop(p, src, out, live, &mut prices, unique) };
     // Prices still on their way arrive after the last card (also after Ctrl-C, briefly).
     if let Some(pc) = prices.as_mut() {
         let _ = pc.drain(out);
@@ -669,6 +692,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
     let mut focus_roi: Option<Quad> = None;
     let mut focus_last: Option<Quad> = None;
     let hub = p.preview.clone();
+    let show_prices = preview_prices(p);
     let mut ov = Overlay::default();
     let push = |ov: &mut Overlay| {
         if let Some(h) = &hub {
@@ -691,7 +715,12 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
         }
         let Some(Frame { img, t, label }) = src.next_frame()? else { break };
         if let Some(pc) = prices.as_mut() {
-            pc.poll(out)?;
+            for (session, name, text) in pc.poll(out)? {
+                if session == stream.tracker.session && show_prices {
+                    ov.price = Some(format!("{name}: {text}"));
+                    push(&mut ov);
+                }
+            }
         }
         if live && t < a.warmup {
             continue;
@@ -769,6 +798,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             if let Some(u) = unique.as_deref_mut() {
                 u.new_session();
             }
+            ov.price = None;
             crosschecked = false;
             seen = (None, None);
         }
@@ -899,14 +929,15 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
                     let rec = record("card", &id, None, &att, votes, session, source, a.set, link.clone());
                     repeat = suppressed(unique.as_deref_mut(), &rec, None, a.verbose);
+                    let print = !repeat && a.price;
+                    if let Some(pc) = prices.as_mut().filter(|_| print || show_prices) {
+                        pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string), print });
+                    }
                     if repeat {
                         continue;
                     }
                     p.stats.printed += 1;
                     out.emit(&rec)?;
-                    if let Some(pc) = prices.as_mut() {
-                        pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string) });
-                    }
                 }
                 StreamEvent::Corrected { session, id, previous, votes } => {
                     if !accepted(&id.name) {
@@ -918,14 +949,16 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
                     let rec = record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, link.clone());
                     repeat = suppressed(unique.as_deref_mut(), &rec, Some(&previous), a.verbose);
+                    let print = !repeat && a.price;
+                    ov.price = None;
+                    if let Some(pc) = prices.as_mut().filter(|_| print || show_prices) {
+                        pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string), print });
+                    }
                     if repeat {
                         continue;
                     }
                     p.stats.corrected += 1;
                     out.emit(&rec)?;
-                    if let Some(pc) = prices.as_mut() {
-                        pc.submit(price_lookup(&a, &id, &att), PriceMeta { session, name: id.name.clone(), oracle_id: id.oracle_id.clone(), link, source: source.map(str::to_string) });
-                    }
                 }
                 _ => {}
             }

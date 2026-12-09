@@ -1,6 +1,6 @@
 [package]
 name = "mtgcat"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2021"
 description = "Print the name of the Magic: The Gathering card in front of a USB camera"
 license = "AGPL-3.0-only"
@@ -28,6 +28,7 @@ v4l = { version = "0.14", default-features = false, features = ["v4l2"] }
 
 [dev-dependencies]
 tempfile = "3"
+yaml-rust2 = "0.10"
 
 [profile.release]
 opt-level = 3

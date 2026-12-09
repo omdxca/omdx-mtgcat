@@ -251,11 +251,13 @@ pub struct RunArgs {
     /// Camera pixel format: auto (MJPG, then YUYV), mjpg, yuyv
     #[arg(long, default_value = "auto", value_name = "auto|mjpg|yuyv")]
     pub pixel_format: String,
-    /// Output format: txt (default), json (one object per line), yaml (documents separated by ---),
-    /// html (a self-contained page, one table row per event, closed on a clean exit) or csv (header row,
-    /// one row per event). Applies to stdout and -o FILE. (Until v0.0.4 this flag chose the camera
-    /// pixel format; --format mjpg|yuyv|auto still works as --pixel-format, with a note)
-    #[arg(long, value_name = "txt|json|yaml|html|csv")]
+    /// Output format: txt (default), json (one array of events; an -o file is a valid array after
+    /// every event and later runs add to it), jsonl (one object per line; what json was before
+    /// v0.0.7), yaml (one list, one `- event:` item per event), html (a self-contained page, one table
+    /// row per event, closed on a clean exit) or csv (header row, one row per event). Applies to
+    /// stdout and -o FILE. (Until v0.0.4 this flag chose the camera pixel format; --format
+    /// mjpg|yuyv|auto still works as --pixel-format, with a note)
+    #[arg(long, value_name = "txt|json|jsonl|yaml|html|csv")]
     pub format: Option<String>,
     /// Ignore frames for this long after the camera starts (auto-exposure settling)
     #[arg(long, default_value_t = 1.0, value_name = "SECS")]
@@ -274,11 +276,13 @@ pub struct RunArgs {
     /// Give up after this many seconds (exit 5). 0 = never
     #[arg(long, default_value_t = 0.0, value_name = "SECS")]
     pub timeout: f64,
-    /// Same as --format json: one JSON object per line (events: card, corrected, price, ...)
+    /// Same as --format json: one JSON array of events (card, corrected, price, ...). Since v0.0.7;
+    /// for one object per line use --format jsonl
     #[arg(long)]
     pub json: bool,
-    /// Also write the output to this file, in the --format (txt, json, yaml and csv append; an html
-    /// page is rewritten)
+    /// Also write the output to this file, in the --format (txt, json, jsonl, yaml and csv add to an
+    /// existing file; an html page is rewritten). json needs the file to be an array already (or
+    /// new or empty); yaml from before v0.0.7 (--- documents) is converted to a list (FILE.bak kept)
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<PathBuf>,
     /// Focus: auto = camera's continuous autofocus; N = fixed focus_absolute; sweep = autofocus off,
@@ -346,6 +350,19 @@ pub struct RunArgs {
     /// the file is still appended to). Without it, use a new file to start fresh
     #[arg(long, requires = "unique")]
     pub unique_reset: bool,
+    /// Find and follow every card in view (side by side, a binder page) instead of the most
+    /// card-like one. Each card has its own session, votes and corrections; events carry its
+    /// `track` number and `bbox` (x0,y0,x1,y1 frame pixels). Reads are shared out between the cards
+    /// (the ones without a name first), so each card takes longer than alone
+    #[arg(long)]
+    pub multiple_cards: bool,
+    /// With --multiple-cards: at most this many cards per frame
+    #[arg(long, default_value_t = 9, value_name = "N", requires = "multiple_cards")]
+    pub max_cards: usize,
+    /// Show each recognized card's USD price on the --preview overlay (a Scryfall lookup per card,
+    /// also for --unique repeats). Does not print prices; --price does that
+    #[arg(long)]
+    pub include_price_preview: bool,
     /// Title reader for --method text|both
     #[arg(long, value_enum, default_value_t = ReaderMode::Auto)]
     pub reader: ReaderMode,
@@ -482,7 +499,9 @@ mod tests {
         assert_eq!(run(&["--format", "csv", "--link", "--price"]).resolve_format().unwrap().0, Format::Csv);
         assert_eq!(run(&["--json", "--format", "json"]).resolve_format().unwrap().0, Format::Json);
         assert!(run(&["--json", "--format", "csv"]).resolve_format().is_err());
-        assert!(run(&["--format", "xml"]).resolve_format().unwrap_err().contains("txt, json, yaml, html or csv"));
+        assert_eq!(run(&["--format", "jsonl"]).resolve_format().unwrap().0, Format::Jsonl);
+        assert!(run(&["--json", "--format", "jsonl"]).resolve_format().is_err());
+        assert!(run(&["--format", "xml"]).resolve_format().unwrap_err().contains("txt, json, jsonl, yaml, html or csv"));
     }
 
     #[test]

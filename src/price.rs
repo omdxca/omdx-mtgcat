@@ -228,6 +228,27 @@ impl Report {
         }
     }
 
+    /// Short USD text for the preview (ASCII): `$1.23`, `foil $4.56`, `$0.25-$14.99`.
+    pub fn short_usd(&self) -> String {
+        let range = |r: Range| if (r.max - r.min).abs() < 0.005 { usd(r.min) } else { format!("{}-{}", usd(r.min), usd(r.max)) };
+        match self.scope {
+            Scope::Print => match self.prints.first() {
+                Some(PrintPrice { usd: Some(u), .. }) => usd(*u),
+                Some(PrintPrice { usd_foil: Some(f), .. }) => format!("foil {}", usd(*f)),
+                Some(PrintPrice { usd_etched: Some(e), .. }) => format!("etched {}", usd(*e)),
+                _ => "no price".to_string(),
+            },
+            Scope::AllPrints => {
+                let s = spread(&self.prints);
+                match (s.usd, s.usd_foil) {
+                    (Some(r), _) => range(r),
+                    (None, Some(f)) => format!("foil {}", range(f)),
+                    _ => "no price".to_string(),
+                }
+            }
+        }
+    }
+
     /// The JSON fields of a `price` event (without event/name/session/ts).
     pub fn fields(&self) -> Map<String, Value> {
         let mut m = Map::new();
@@ -569,6 +590,17 @@ mod tests {
 
     fn pp(usd: Option<f64>, foil: Option<f64>) -> PrintPrice {
         PrintPrice { id: "i".into(), set: "s".into(), collector_number: "1".into(), usd, usd_foil: foil, ..Default::default() }
+    }
+
+    #[test]
+    fn short_usd_for_the_preview() {
+        let pp = |usd: Option<f64>, foil: Option<f64>| PrintPrice { id: "x".into(), set: "m10".into(), collector_number: "1".into(), usd, usd_foil: foil, ..Default::default() };
+        assert_eq!(Report { scope: Scope::Print, prints: vec![pp(Some(1.234), Some(5.0))] }.short_usd(), "$1.23");
+        assert_eq!(Report { scope: Scope::Print, prints: vec![pp(None, Some(5.0))] }.short_usd(), "foil $5.00");
+        assert_eq!(Report { scope: Scope::Print, prints: vec![] }.short_usd(), "no price");
+        assert_eq!(Report { scope: Scope::AllPrints, prints: vec![pp(Some(0.25), None), pp(Some(14.99), None), pp(None, None)] }.short_usd(), "$0.25-$14.99");
+        assert_eq!(Report { scope: Scope::AllPrints, prints: vec![pp(Some(2.0), None)] }.short_usd(), "$2.00");
+        assert!(Report { scope: Scope::AllPrints, prints: vec![pp(Some(0.25), None), pp(Some(1.0), None)] }.short_usd().is_ascii());
     }
 
     #[test]

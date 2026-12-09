@@ -1,4 +1,4 @@
-# mtgcat implementation plan (v0.0.1 to v0.0.6)
+# mtgcat implementation plan (v0.0.1 to v0.0.7)
 
 Status: **v0.0.2 implemented on branch `image-match`** (2026-12-09). Sections 1 to 14 are the original v0.0.1 plan; **section 15 records the approved design changes and what was actually built and measured** for v0.0.1, and wins where they differ. **Section 16 is v0.0.2** (picture matching and `--set`). Author: omdx-mtgcat agent for Ryan Warren.
 
@@ -619,3 +619,32 @@ Sequences (file mode, 0.25 s per frame): swaps prints Counterspell, Llanowar Elv
 - **README** reworked (install, subcommands, main options, how models are used, data files, scripts).
 - **Makefile**: `make deps` (opt-in, sudo apt-get), `release` renamed to `build-release`, new `make release`
   (GitHub release with gh; `DRY_RUN=1`).
+
+## 21. v0.0.7: `--multiple-cards`, `--include-price-preview`, json array, yaml list (built 2026-12-09)
+
+- **Detector** (`src/vision/detect.rs`): `maps()` (edge maps, once per frame), `track_one()` (follow one
+  previous outline), `search()` (full search, every candidate passing the thresholds); `detect()` is
+  built from them as before. `select_cards()`: drop "group" outlines (an outline holding 2+ smaller,
+  similar-sized, non-overlapping card outlines), then greedy non-max suppression: an outline overlapping
+  an accepted card by more than 25% of the smaller box is dropped. `detect_multi(prevs, full)`: followed
+  outlines get +1.0 so they stay ahead; the full search runs when asked or nothing is followed.
+  `DetectConfig::multi()`: min area 1.5% (3x3 page about 8% per card), max 60%, 32 lines, 120 refinements
+  spread over regions (max 6 per region), follow thresholds edge 0.5 / structure 0.25 (a swapped-in card
+  scored 0.32 structure and was lost every other frame at 0.35, so the swap was never confirmed).
+- **Loop** (`src/multi.rs`): slots (number, quad, own `CardStream`, global session). Matching by centre
+  distance <= 0.4 x card size and size ratio <= 1.6, nearest first. Full search: no slots, every 1 s, or
+  0.3 s after a slot was lost. One read per frame: unnamed first, oldest read first; named slots every
+  2 s. `poll_vlm_any` returns the tag (session) so answers go to their slot. `Unique` keeps a key per
+  session (`card_in`, `corrected_in`, `end_session`).
+- **Output**: json array (stdout `[`, `,\n`, `]` at finish; file: seek to the end of the last item, write
+  item, rewrite `\n]\n`, `set_len`), jsonl, yaml list (`yaml_item`; old documents converted with
+  `.bak`), csv columns from the existing header or `csv_columns(multi)`.
+- **Price preview**: `PriceMeta.print` false = preview only; `PriceCtx::poll` returns (session, name,
+  short USD) for the overlay; `drain` waits only for printing lookups.
+- **Tests**: synthetic scenes (`scripts/multicard.py` -> `samples/multi/`, not in git; tests skip without
+  them): 22/22 cards found at IoU >= 0.7 (pocket outlines and black-border inner edges are taken for the
+  outline sometimes, IoU 0.72-0.80), no detections in the empty scenes or the real no-card frames.
+  Full search 0.36-0.68 s per 1080p frame (single-card search 0.23-0.32 s), following 45-50 ms.
+- **Known limitations**: a card about a quarter off the frame edge is found with a shorter outline and
+  is not named; small titles (3x3 page) need `--method both`; each card is read less often than alone;
+  txt output has no card numbers; the html output has no track column.
