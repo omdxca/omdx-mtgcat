@@ -1,4 +1,4 @@
-# mtgcat implementation plan (v0.0.1, v0.0.2)
+# mtgcat implementation plan (v0.0.1 to v0.0.6)
 
 Status: **v0.0.2 implemented on branch `image-match`** (2026-12-09). Sections 1 to 14 are the original v0.0.1 plan; **section 15 records the approved design changes and what was actually built and measured** for v0.0.1, and wins where they differ. **Section 16 is v0.0.2** (picture matching and `--set`). Author: omdx-mtgcat agent for Ryan Warren.
 
@@ -319,7 +319,7 @@ Leave these seams now; no v0.0.2 work in v0.0.1:
 
 ## 14. Makefile
 
-See `Makefile` in this directory. Targets: `build`, `release`, `test`, `install` (default `PREFIX=$(HOME)/.local`, `DESTDIR` supported), `uninstall`, `deb`, `clean`, plus `help`.
+See `Makefile` in this directory. Targets: `build`, `build-release` (was `release` before v0.0.6), `test`, `install` (default `PREFIX=$(HOME)/.local`, `DESTDIR` supported), `uninstall`, `deb`, `clean`, plus `help`.
 - `deb` uses `cargo deb` when it is installed (it is, 3.8.0), otherwise a `dpkg-deb` fallback that stages with `make install DESTDIR=... PREFIX=/usr`. The file name is `target/debian/mtgcat_<version>-1_<arch>.deb` in both cases. The version always comes from `Cargo.toml`.
 - It never runs sudo, apt or any one-off system change, and never installs cargo-deb for you.
 - `make install` as a normal user writes only to `~/.local` by default. For a system install use the `.deb` with `sudo dpkg -i` by hand.
@@ -604,3 +604,18 @@ Sequences (file mode, 0.25 s per frame): swaps prints Counterspell, Llanowar Elv
 - **Tests.** CSV quoting and header/row width; YAML scalars, quoting and nested prices; HTML escaping, link rule, balanced tags, closed on `finish` and on drop; ISO time (leap days); Output files (html rewritten, csv one header, yaml/json appended); price and other events in csv; `--format` / `--json` / legacy pixel values; viewer pass-through of `--format csv -o`.
 - **Validation by hand:** the yaml file loads with PyYAML `safe_load_all` (types: `"71"` stays a string), the csv with Python `csv` (35 columns per row), the html with `html.parser` (tags balanced), see the sample outputs in README.
 
+## 20. v0.0.6: `--unique`, README, `make deps` and `make release` (built 2026-12-09)
+
+- **`--unique`** (`src/unique.rs`): seen keys are the normalized card name, or with `--set` the printing
+  (name, set, collector number) when `set_confidence` is `exact`; ambiguous/unknown sets and title reads use
+  the name. A name-only key is seen if the name was seen under any key, and once recorded it covers every
+  printing of that name. Per card session the filter remembers the key this run printed for it.
+  `card`: suppress if seen. `corrected`: if this session printed, always emit; otherwise emit only if the
+  corrected-to key is new. The wrong key (same normalized name as `previous`) is removed only if it was
+  printed by exactly one session in this run and not loaded from the file.
+  Preload from `-o FILE` (txt, json, yaml, csv) before the output file is opened; every card/corrected line
+  counts, including a name a later correction replaced, so the file never gets duplicates.
+  Suppressed events are not written and no price job is submitted; `--once` ignores them.
+- **README** reworked (install, subcommands, main options, how models are used, data files, scripts).
+- **Makefile**: `make deps` (opt-in, sudo apt-get), `release` renamed to `build-release`, new `make release`
+  (GitHub release with gh; `DRY_RUN=1`).

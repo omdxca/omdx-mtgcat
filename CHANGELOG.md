@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.6 (2026-12-09)
 
 - **`--unique`** (off by default): print each card only the first time it is seen in a run. Key: the card
   name; with `--set`, the printing (name, set, collector number) when the picture match knows it exactly,
@@ -9,6 +9,14 @@
   With `-o FILE` (txt, json, yaml, csv) the cards already in the file are loaded first (malformed lines
   are skipped with a warning); html is rewritten each run and not loaded. `--unique-reset` skips loading.
   `-v` notes suppressed repeats on stderr; `--once` ignores them. `mtgcat mpv|vlc` pass both flags through.
+- **README** reworked: contents, install (`make deps`, `make install`, the .deb), subcommands, main options,
+  a "How models are used" section (tesseract, the optional local vision model as a fallback, picture matching
+  without a neural model, Scryfall as the only network service), data files and locations, image download scripts.
+- **Makefile**: `make deps` (opt-in: `sudo apt-get install` of `DEPS_APT` and `DEPS_VIEWERS`, rustup only if cargo
+  is missing, cargo-deb only if missing). The optimized build target is renamed `release` -> `build-release`.
+  New `make release`: publish a GitHub release `v<version>` with the .deb (clean tree, tag not on origin, tests,
+  deb, annotated tag, push tag, `gh release create` with the CHANGELOG section or `--generate-notes`);
+  `DRY_RUN=1` prints the steps only.
 
 ## 0.0.5 (2026-12-09)
 

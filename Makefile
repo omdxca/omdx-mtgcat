@@ -2,14 +2,16 @@
 # Copyright (C) 2026 Ryan Warren
 # See LICENSE and NOTICE for details.
 
-# mtgcat: build, install and package. Nothing else.
+# mtgcat: build, install and package. Nothing else, except the two opt-in targets
+# Ryan asked for: `make deps` (installs build/runtime packages, rustup, cargo-deb)
+# and `make release` (tags and publishes a GitHub release).
 #
-# This Makefile never edits the system: no sudo, no apt, no usermod, no udev,
+# Every other target never edits the system: no sudo, no apt, no usermod, no udev,
 # no config changes, no tool installs. `make install` copies files under
 # $(DESTDIR)$(PREFIX) and nothing more. Missing tools are reported, not fixed.
 #
 #   make                      help
-#   make build | release      debug / optimized build
+#   make build | build-release debug / optimized build
 #   make test                 cargo test
 #   make install              install to $(PREFIX) (default ~/.local)
 #   make install PREFIX=/usr DESTDIR=/tmp/stage     staged install
@@ -64,14 +66,15 @@ else
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help check-cargo build release test install uninstall deb deb-cargo-deb deb-dpkg-deb clean
+.PHONY: help check-cargo build build-release release test deps install uninstall deb deb-cargo-deb deb-dpkg-deb clean
 
 help: ## Show this help
 	@echo "$(NAME) $(VERSION)"
 	@echo
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo
 	@echo "Variables: PREFIX=$(PREFIX) DESTDIR=$(DESTDIR) DEB_TOOL=$(DEB_TOOL) (deb uses $(DEB_BACKEND))"
+	@echo "           DRY_RUN=1 (release: print the steps only)  DEPS_APT / DEPS_VIEWERS (deps: apt packages)"
 
 check-cargo:
 	@test -f Cargo.toml || { echo "error: no Cargo.toml here yet (this repo is still at the plan stage)"; exit 1; }
@@ -80,13 +83,13 @@ check-cargo:
 build: check-cargo ## Debug build
 	$(CARGO) build $(CARGOFLAGS)
 
-release: check-cargo ## Optimized build: target/release/mtgcat
+build-release: check-cargo ## Optimized build: target/release/mtgcat
 	$(CARGO) build --release $(CARGOFLAGS)
 
 test: check-cargo ## Run the test suite (no camera, no network needed)
 	$(CARGO) test $(CARGOFLAGS)
 
-install: release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local)
+install: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local)
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(NAME)
 	test ! -f $(MAN_SRC) || install -Dm644 $(MAN_SRC) $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	test ! -f $(DOC_SRC) || install -Dm644 $(DOC_SRC) $(DESTDIR)$(DOCDIR)/README.md
@@ -111,7 +114,7 @@ deb-cargo-deb: check-cargo
 
 # Fallback when cargo-deb is not installed: stage with `make install`, write
 # DEBIAN/control, build with dpkg-deb. Needs only dpkg-deb (dpkg).
-deb-dpkg-deb: check-cargo release
+deb-dpkg-deb: check-cargo build-release
 	@test -n "$(VERSION)" || { echo "error: could not read version from Cargo.toml"; exit 1; }
 	rm -rf $(DEB_STAGE)
 	$(MAKE) --no-print-directory install DESTDIR=$(CURDIR)/$(DEB_STAGE) PREFIX=/usr
@@ -131,3 +134,78 @@ deb-dpkg-deb: check-cargo release
 
 clean: ## Remove build output (cargo clean); installed files and card data are untouched
 	@if test -f Cargo.toml && command -v $(CARGO) >/dev/null; then $(CARGO) clean; else rm -rf target; fi
+
+# ---------------------------------------------------------------------------------------------
+# deps: install build and runtime dependencies (opt-in; uses sudo apt-get).
+# Needed to build: build-essential (gcc, make), cmake (aws-lc-sys, the TLS backend of ureq),
+# clang and libclang-dev (bindgen, used by v4l2-sys-mit), pkg-config.
+# Runtime: tesseract-ocr and tesseract-ocr-eng (title reader).
+# Scripts and release: curl, jq, gzip (fetch scripts), dpkg-dev (dpkg-deb fallback), gh (GitHub release).
+DEPS_APT     ?= build-essential pkg-config cmake clang libclang-dev tesseract-ocr tesseract-ocr-eng curl jq gzip dpkg-dev gh
+# Optional viewers for `mtgcat mpv` / `mtgcat vlc`. Set DEPS_VIEWERS= to skip them.
+DEPS_VIEWERS ?= mpv vlc
+RUSTUP_URL   ?= https://sh.rustup.rs
+
+deps: ## Install build/runtime dependencies (sudo apt-get; rustup and cargo-deb only if missing)
+	@echo "==> [1/3] apt packages: $(DEPS_APT) $(DEPS_VIEWERS)"
+	sudo apt-get update
+	sudo apt-get install -y $(DEPS_APT) $(DEPS_VIEWERS)
+	@echo "==> [2/3] Rust toolchain"
+	@if command -v cargo >/dev/null 2>&1; then \
+	  echo "    cargo found: $$(cargo --version)"; \
+	else \
+	  echo "    cargo not found: installing rustup (stable)"; \
+	  curl --proto '=https' --tlsv1.2 -sSf $(RUSTUP_URL) | sh -s -- -y; \
+	fi
+	@echo "==> [3/3] cargo-deb (for make deb)"
+	@if cargo deb --version >/dev/null 2>&1; then \
+	  echo "    cargo-deb found: $$(cargo deb --version)"; \
+	else \
+	  echo "    cargo-deb not found: cargo install cargo-deb"; \
+	  cargo install cargo-deb; \
+	fi
+	@echo "==> deps done"
+
+# ---------------------------------------------------------------------------------------------
+# release: publish a GitHub release v$(VERSION) with the .deb (opt-in; pushes a tag).
+#   make release            do it
+#   make release DRY_RUN=1  print the steps without running them
+# Steps: clean tree; tag v$(VERSION) not on origin; cargo test; make deb; annotated tag if missing;
+# push the tag; gh release create with the CHANGELOG section of this version (else --generate-notes).
+TAG        := v$(VERSION)
+NOTES_FILE := target/release-notes-$(TAG).md
+REMOTE     ?= origin
+# In dry-run mode every step is printed instead of run.
+RUN = $(if $(DRY_RUN),@echo "[dry-run] ",)
+
+release: ## Publish a GitHub release v$(VERSION) with the .deb (tests, deb, tag, push tag, gh); DRY_RUN=1 prints only
+	@test -z "$(DRY_RUN)" || echo "==> DRY RUN: nothing is run, tagged, pushed or published"
+	@test -n "$(VERSION)" || { echo "error: could not read version from Cargo.toml"; exit 1; }
+	@echo "==> [1/7] git status must be clean"
+	@if test -n "$$(git status --porcelain)"; then echo "error: working tree is not clean:"; git status --short; exit 1; fi
+	@echo "    clean"
+	@echo "==> [2/7] $(TAG) must not exist on $(REMOTE)"
+	@if test -n "$$(git ls-remote --tags $(REMOTE) 'refs/tags/$(TAG)' 'refs/tags/$(TAG)^{}')"; then echo "error: $(TAG) already exists on $(REMOTE)"; exit 1; fi
+	@echo "    not on $(REMOTE)"
+	@echo "==> [3/7] cargo test"
+	$(RUN)$(CARGO) test $(CARGOFLAGS)
+	@echo "==> [4/7] make deb"
+	$(RUN)$(MAKE) --no-print-directory deb
+	@echo "==> [5/7] annotated tag $(TAG)"
+	@if git rev-parse -q --verify 'refs/tags/$(TAG)' >/dev/null; then \
+	  echo "    local tag $(TAG) exists: reused"; \
+	else \
+	  $(if $(DRY_RUN),echo "[dry-run] git tag -a $(TAG) -m \"mtgcat $(TAG)\"",git tag -a $(TAG) -m "mtgcat $(TAG)"); \
+	fi
+	@echo "==> [6/7] push $(TAG)"
+	$(RUN)git push $(REMOTE) $(TAG)
+	@echo "==> [7/7] gh release create $(TAG)"
+	@mkdir -p target
+	@awk -v v="$(VERSION)" 'index($$0, "## " v " ") == 1 {p=1; next} p && /^## / {exit} p {if (!started && $$0 ~ /^[[:space:]]*$$/) next; started=1; print}' CHANGELOG.md > $(NOTES_FILE)
+	@if test -s $(NOTES_FILE); then \
+	  echo "    notes: CHANGELOG.md section $(VERSION) -> $(NOTES_FILE)"; \
+	  $(if $(DRY_RUN),echo "[dry-run] gh release create $(TAG) $(DEB_FILE) --title \"mtgcat $(TAG)\" --notes-file $(NOTES_FILE)",gh release create $(TAG) $(DEB_FILE) --title "mtgcat $(TAG)" --notes-file $(NOTES_FILE)); \
+	else \
+	  echo "    no CHANGELOG.md section for $(VERSION): --generate-notes"; \
+	  $(if $(DRY_RUN),echo "[dry-run] gh release create $(TAG) $(DEB_FILE) --title \"mtgcat $(TAG)\" --generate-notes",gh release create $(TAG) $(DEB_FILE) --title "mtgcat $(TAG)" --generate-notes); \
+	fi

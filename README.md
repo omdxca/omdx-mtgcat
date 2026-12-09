@@ -1,15 +1,62 @@
 # mtgcat
 
 Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints its name.
-v0.0.2 added picture matching (`--method image|both`) and, with `--set`, the set and collector number
-of the matched printing; v0.0.3 added `--link`, the card's Scryfall page; v0.0.4 added `--price`; v0.0.5 adds `--format txt|json|yaml|html|csv`. See [CHANGELOG.md](CHANGELOG.md).
+
+- **Recognise** the card by its title (tesseract, with an optional local vision model) or by its picture
+  (`--method image|both`, matched against a local index of Scryfall images).
+- **Add details** on request: the set and collector number (`--set`), the Scryfall page (`--link`) and the
+  price (`--price`).
+- **Output** as text, JSON, YAML, CSV or HTML (`--format`), to stdout and/or `-o FILE`; `--unique` prints
+  each card only once.
+- **Watch** the camera while it runs: mtgcat serves a preview stream that `mtgcat mpv` and `mtgcat vlc` show.
+
+See [CHANGELOG.md](CHANGELOG.md) for what each version added.
+
+<!-- Demo video: uncomment when ready.
+<video src="./demo.mp4" controls></video>
+-->
+<img src="./demo.gif" alt="mtgcat demo"/>
+
+## Contents
+
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Subcommands](#subcommands)
+- [Main options](#main-options)
+- [Preview: watching the camera while mtgcat runs](#watching-the-camera-while-mtgcat-runs-preview)
+- [Focus](#focus-the-c920-starts-out-blurry-for-close-cards)
+- [How it decides](#how-it-decides)
+- [How models are used](#how-models-are-used)
+- [Picture matching, set, link, price](#picture-matching---method-image)
+- [Output formats](#output-formats---format-v005)
+- [Unique cards](#unique-cards---unique-off-by-default)
+- [Card data, images and files on disk](#data-files)
+- [License](#license)
+
+## Install
+
+```sh
+git clone git@github.com:omdxca/omdx-mtgcat.git && cd omdx-mtgcat
+make deps            # build and runtime dependencies (sudo apt-get; rustup and cargo-deb only if missing)
+make build-release   # target/release/mtgcat
+make install         # ~/.local/bin/mtgcat, man page and docs (PREFIX=... to change)
+```
+
+- **`make deps`** installs `build-essential`, `pkg-config`, `cmake`, `clang`, `libclang-dev` (to build),
+  `tesseract-ocr`, `tesseract-ocr-eng` (to read titles), `curl`, `jq`, `gzip` (for the image fetch scripts),
+  `dpkg-dev` and `gh` (packaging and releases), plus the optional viewers `mpv` and `vlc`. The apt list is
+  the `DEPS_APT` variable; `DEPS_VIEWERS=` skips the viewers. It is the only target that uses sudo.
+- **Debian package:** `make deb` writes `target/debian/mtgcat_<version>-1_amd64.deb` (cargo-deb, or a
+  dpkg-deb fallback). Install it with `sudo apt install ./target/debian/mtgcat_<version>-1_amd64.deb`.
+  It depends on `tesseract-ocr` and `tesseract-ocr-eng`.
+- **`make release`** publishes a GitHub release `v<version>` with the .deb (see [Build / install / package](#build--install--package)).
+
+Then get the card names once: `mtgcat data update` (see [Data files](#data-files)).
 
 ## Quick start
 
-<img src="./demo.gif"/>
-
 ```sh
-make release                       # target/release/mtgcat
+make build-release                 # target/release/mtgcat
 ./target/release/mtgcat data update   # one-time: Scryfall card names -> ~/.local/share/mtgcat
 ./target/release/mtgcat            # watch the camera, print each card as it is recognized
 ```
@@ -27,6 +74,45 @@ mtgcat --input frames/ --sequence          # treat files as consecutive camera f
 mtgcat match "Lightnmg Bo1t"               # debug the name matcher
 mtgcat devices                             # list cameras
 ```
+
+## Subcommands
+
+| Command | What it does |
+|---|---|
+| `mtgcat [OPTIONS]` / `mtgcat run [OPTIONS]` | Watch the camera (or `--input`) and print card names (default) |
+| `mtgcat data update [--force] [--include-tokens]` | Download or refresh the card-name list from Scryfall (`oracle_cards`) |
+| `mtgcat data status` | Where the name list is, how old it is, whether card links are stored |
+| `mtgcat match TEXT` | Show the best name matches for a piece of text (debug the matcher) |
+| `mtgcat index build [--bulk unique_artwork\|default_cards]` | Build the picture index for `--method image` from the downloaded Scryfall small images |
+| `mtgcat index info` | Where the picture index is, its size and when it was built |
+| `mtgcat index query IMAGE...` | Best candidates in the picture index for image files |
+| `mtgcat index eval` | Accuracy and timing of picture matching on the recorded frames in `samples/` |
+| `mtgcat price NAME\|ID [--json]` | One price lookup on Scryfall without the camera (name: spread; card id: that printing) |
+| `mtgcat devices` | List capture-capable V4L2 cameras |
+| `mtgcat camera [-d DEV] [--focus auto\|N] [--exposure auto\|N]` | List the camera's controls; with options set them and leave them set |
+| `mtgcat mpv [OPTIONS] [-- MPV OPTIONS]` | Show the preview in mpv (in kitty, or a window) and leave the terminal clean |
+| `mtgcat vlc [OPTIONS] [-- VLC OPTIONS]` | Show the preview in VLC (`--cvlc` for cvlc) |
+
+## Main options
+
+| Option | Meaning |
+|---|---|
+| `--method text\|image\|both` | Recognise by title (default), by picture, or picture first and title when the picture is not conclusive |
+| `--set` | Also print the set code and collector number of the matched printing (picture matches) |
+| `--link` | Also print the card's Scryfall page |
+| `--price` | Also look up and print the price (printing price, or the spread over all printings) |
+| `--format txt\|json\|yaml\|html\|csv` | Output format, default `txt` (`--json` = `--format json`) |
+| `-o, --output FILE` | Also write the output to FILE (txt, json, yaml, csv append; html is rewritten) |
+| `--unique` | Print each card only the first time it is seen ([details](#unique-cards---unique-off-by-default)) |
+| `--focus auto\|sweep\|N` | Lens focus (default `sweep`; see [Focus](#focus-the-c920-starts-out-blurry-for-close-cards)) |
+| `--preview [ADDR]` | Serve an MJPEG preview of the camera (default `127.0.0.1:8090`) |
+| `--input FILE\|DIR [--sequence]` | Read image files instead of the camera |
+| `--once`, `--timeout SECS` | Stop after the first printed card; give up after SECS (exit 5) |
+| `--reader auto\|tesseract\|vlm` | Title readers (see [How models are used](#how-models-are-used)) |
+| `-d, --device PATH` | Camera (default: first `/dev/v4l/by-id/*-video-index0`, else `/dev/video0`) |
+| `-v`, `-q` | More logging on stderr; only errors on stderr |
+
+All options and thresholds: `mtgcat --help` and `man mtgcat`.
 
 ## Watching the camera while mtgcat runs (preview)
 
@@ -366,7 +452,32 @@ Shivan Dragon
   With `--once`, a suppressed repeat does not end the run.
 - `mtgcat mpv` and `mtgcat vlc` pass `--unique` and `--unique-reset` to their reader.
 
-## Vision model (optional)
+## How models are used
+
+mtgcat uses no cloud AI service. The only network services it talks to are Scryfall's, for data:
+the bulk card list (`mtgcat data update`), the card images (the fetch scripts) and prices (`--price`).
+
+| Part | What it is | When it runs |
+|---|---|---|
+| **tesseract** (OCR) | The `tesseract` command line program with the English data, run on the title-strip crops | Every title read (`--method text`, and `both` when the picture is not conclusive or for the cross-check). The main reader |
+| **Vision model** (optional) | A local vision-language model, `qwen2.5-vl-3b-instruct`, served by `models serve` on an OpenAI-compatible endpoint (default `http://127.0.0.1:8081/v1`) | A fallback for titles tesseract does not read exactly; also `--reader vlm` to use only it |
+| **Picture matching** (`--method image`) | No neural model: perceptual and difference hashes, a colour histogram and a small thumbnail for a shortlist, then FAST/BRIEF keypoints with RANSAC against the stored keypoints of Scryfall images | `--method image`, and first in `--method both` |
+
+**The vision model as a fallback.** With `--reader auto` (default) mtgcat checks at start whether
+`--endpoint` answers (`GET /models`). If it does, stderr says `vision model on (...)` and a small warm-up
+request is sent (live camera only). After each tesseract pass, unless tesseract already had a *strong* read
+(an exact card name with a clear lead), the title strip of the orientation tesseract liked best is sent to
+the model in the background: a taller strip covering the top of the card (the top 20%, most of the width),
+shrunk to `--vlm-width` (448 px) and sent as a JPEG with the prompt "reply with the card name printed in
+its title bar ... If no title bar with a name is clearly visible, reply NONE". One request at a time, back
+to back until a name is printed for the card, then at most every `--vlm-interval` (2 s), where it can still
+help with corrections. Its answer goes through the same name matcher (strictly: no OCR-style leniency) and
+the same confidence rule and voting as tesseract's. `--reader tesseract` never uses it; `--method image`
+never uses it.
+
+**If the model server is down:** with `--reader auto`, mtgcat carries on with tesseract only (with `-v`:
+`vision fallback off (... not reachable)`). With `--reader vlm` it stops with an error telling you to start
+the server. If a request fails while running, stderr says `vision model failed: ...` and that read is dropped.
 
 ```sh
 D=/run/media/ryanw/data/models/qwen2.5-vl-3b-instruct
@@ -380,20 +491,54 @@ models stop qwen2.5-vl-3b-instruct
 with the `-ngl 2` that `models` picked when another model held the GPU. (`models serve qwen2.5-vl-3b-instruct`
 alone picks the `-combined.gguf` file, which this llama.cpp build can't load, hence `-m`.)
 
-## Card data
+Options: `--endpoint URL`, `--model NAME`, `--vlm-width PX`, `--vlm-interval SECS`, `--vlm-min-sharpness`.
 
-`mtgcat data update` reads the Scryfall bulk-data listing, which needs a User-Agent and Accept header.
-It then streams the `oracle_cards` JSONL into `~/.local/share/mtgcat/names-v1.jsonl`, using English
-cards and skipping tokens, art cards and emblems. It refetches at most once a day unless you pass
-`--force`. The data is not shipped in the package.
+## Data files
+
+Nothing from Scryfall is shipped in the repo or the package; everything is downloaded or built on the machine.
+
+| Path | What | Made by |
+|---|---|---|
+| `~/.local/share/mtgcat/names-v1.jsonl`, `meta.json` | Card names (and, since v0.0.3, each card's Scryfall page) for title reads and `--link` | `mtgcat data update` |
+| `~/.local/share/mtgcat/images/<bulk>/small/` | Scryfall small images (146x204), `<bulk>` = `unique_artwork` or `default_cards` | `scripts/fetch-scryfall-images*.sh` |
+| `~/.local/share/mtgcat/images/<bulk>/large/` | Large images (672x936) | `scripts/fetch-scryfall-images-large.sh` |
+| `~/.local/share/mtgcat/images/<bulk>-small.tsv`, `<bulk>.jsonl` | Image manifest and the bulk card list saved by the fetch script | fetch scripts |
+| `~/.local/share/mtgcat/art/art-v1.*` | Picture index (hashes, thumbnails, keypoints, card list) | `mtgcat index build` |
+| `~/.cache/mtgcat/prices/` | `--price` answers, kept 24 h | `--price`, `mtgcat price` |
+| `~/.local/state/mtgcat/focus.tsv` | Remembered focus per camera | `--focus sweep` |
+
+`XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` are honoured. `mtgcat data update` reads Scryfall's
+bulk-data listing (with a User-Agent and Accept header) and streams the `oracle_cards` JSONL into
+`names-v1.jsonl`: English cards, without tokens, art cards and emblems. It refetches at most once a day
+unless you pass `--force`.
+
+### Image download scripts
+
+```sh
+scripts/fetch-scryfall-images.sh                 # small images, one per artwork (unique_artwork)
+scripts/fetch-scryfall-images-large.sh           # same, large size (672x936)
+scripts/fetch-scryfall-images-all-prints.sh      # small images for every English printing (default_cards)
+```
+
+All three are the same script with different defaults (`-b` bulk type, `-s` size). Options: `-b BULK`
+(`unique_artwork`, `default_cards`, `all_cards`), `-s SIZE` (`small`, `normal`, `large`, `art_crop`, `png`),
+`-o DIR`, `-j N` parallel downloads (default 8), `-n N` (first N images, for a test). They use Scryfall's
+bulk data instead of per-card API calls; images come from `cards.scryfall.io`. Safe to stop and re-run:
+files already on disk are skipped. They need `curl`, `jq`, `xargs` and `gzip`.
 
 ## Build / install / package
 
-`make build | test | release | install | uninstall | deb | clean`. `make install` installs to `~/.local`
-by default. `make deb` writes `target/debian/mtgcat_0.0.2-1_amd64.deb`, which depends on
-`tesseract-ocr` and `tesseract-ocr-eng`. Neither the package nor the repo contains Scryfall data,
-images or the picture index; they are downloaded and built on the machine.
-The Makefile never runs sudo or changes the system.
+| Target | What it does |
+|---|---|
+| `make deps` | Install build and runtime dependencies (sudo apt-get; rustup and cargo-deb only if missing). The only target that uses sudo |
+| `make build` / `make build-release` | Debug / optimized build (`target/release/mtgcat`) |
+| `make test` | `cargo test` |
+| `make install` / `make uninstall` | Install to `~/.local` (`PREFIX=`, `DESTDIR=` for staging) / remove it |
+| `make deb` | Debian package `target/debian/mtgcat_<version>-1_amd64.deb` |
+| `make release` | Publish a GitHub release `v<version>` with the .deb: checks a clean tree and that the tag is not on origin, runs the tests, builds the .deb, creates the annotated tag, pushes it, and runs `gh release create` with this version's CHANGELOG section (or `--generate-notes`). `DRY_RUN=1` prints the steps only |
+| `make clean` | Remove build output |
+
+Neither the package nor the repo contains Scryfall data, images or the picture index.
 
 ## Exit codes
 
