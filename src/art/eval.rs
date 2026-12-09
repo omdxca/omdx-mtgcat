@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! `mtgcat index eval`: run the picture matcher over recorded camera frames,
 //! the synthetic photos and Scryfall stills in samples/, plus the prototype's
 //! perturbations (corner jitter, rotation, synthetic glare) and a no-card

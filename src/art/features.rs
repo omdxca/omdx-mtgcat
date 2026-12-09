@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Coarse picture features of a whole, upright card (port of the prototype in
 //! scratch/image-match-test/common.py): 256-bit pHash and dHash of the art box,
 //! an HSV colour histogram and a standardised 8x8 Lab thumbnail of the art.

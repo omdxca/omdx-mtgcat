@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Picture matching ("--method image"): recognise a card by its picture
 //! instead of reading its title. Two steps, as validated by the prototype in
 //! scratch/image-match-test:

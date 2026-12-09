@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! Keypoints for the re-rank step: an ORB-style detector/descriptor written
 //! for upright, size-normalised cards. FAST-9 corners (imageproc) on a small
 //! 2-level pyramid, ranked by Harris response with a spatial cap so glare or

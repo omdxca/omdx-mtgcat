@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ryan Warren
+// See LICENSE and NOTICE for details.
+
 //! The on-disk picture index (~/.local/share/mtgcat/art/):
 //!
 //! - `art-v1.bin`   header + one fixed-size record per image: coarse features,
