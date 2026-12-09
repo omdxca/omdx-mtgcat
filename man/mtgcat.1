@@ -39,6 +39,15 @@ NDJSON output; events "card" and "corrected".
 .B \-o, \-\-output \fIFILE\fR
 Also append output lines to FILE.
 .TP
+.B \-\-preview [\fIADDR\fR]
+Serve an MJPEG preview of the camera (multipart/x-mixed-replace over HTTP) at ADDR (default 127.0.0.1:8090) so mpv, VLC, ffplay or a browser can watch while mtgcat owns the camera. See PREVIEW.
+.TP
+.B \-\-preview\-fps \fIN\fR
+Preview frame rate cap (default 10).
+.TP
+.B \-\-preview\-width \fIPX\fR
+Preview width (default 960).
+.TP
 .B \-\-confirm
 Ask on stderr before printing; Enter accepts, r re-reads.
 .TP
@@ -53,6 +62,15 @@ Default auto: tesseract, plus the vision model at \fB\-\-endpoint\fR if reachabl
 .TP
 .B \-\-min\-score, \-\-min\-margin, \-\-min\-ocr\-conf, \-\-min\-sharpness, \-\-vlm\-min\-sharpness, \-\-max\-glare, \-\-votes, \-\-correction\-margin, \-\-absent, \-\-swap\-bits, \-\-read\-interval
 Thresholds; see \fBmtgcat \-\-help\fR for defaults.
+.SH PREVIEW
+Only one process can stream from a camera, so mpv and mtgcat cannot both open /dev/video0 (mtgcat reports the camera as busy and exit status 4). Run mtgcat with \fB\-\-preview\fR and watch its stream instead:
+.PP
+.nf
+mtgcat \-\-preview
+mpv \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-vo=kitty \-\-vo\-kitty\-use\-shm=yes http://127.0.0.1:8090/
+.fi
+.PP
+URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, and the last printed name. The preview has no authentication; keep it on localhost unless the network is trusted.
 .SH EXIT STATUS
 0 ok, 1 error, 2 usage, 3 no card data, 4 camera unavailable, 5 timeout.
 .SH FILES

@@ -24,6 +24,24 @@ mtgcat match "Lightnmg Bo1t"               # debug the name matcher
 mtgcat devices                             # list cameras
 ```
 
+## Watching the camera while mtgcat runs (preview)
+
+Only one program can read `/dev/video0`. If mpv has the camera, mtgcat can't open it (it says so and suggests this). So let mtgcat own the camera and serve what it sees:
+
+```sh
+# terminal 1: recognize cards and serve the preview (default 127.0.0.1:8090)
+mtgcat --preview | tee -a cards.txt
+
+# terminal 2, in kitty: watch it, with the detected card outline, title box, guess and last printed name
+mpv --profile=low-latency --demuxer-lavf-format=mpjpeg --vo=kitty --vo-kitty-use-shm=yes http://127.0.0.1:8090/
+```
+
+`--vo-kitty-use-shm=yes` makes mpv hand frames to kitty through shared memory (much less terminal traffic; local kitty only; drop it over ssh). Add `--vo-kitty-cols=100 --vo-kitty-rows=30` to size the picture. The stream also opens in VLC, `ffplay http://127.0.0.1:8090/` or a browser (`http://127.0.0.1:8090/view`); `/snapshot.jpg` returns a single frame.
+
+Outline colours: grey = no card (text only), orange = card found but the picture is blurry/glared/dark so it is not reading, yellow = reading, green = last read was confident. The cyan box is the title strip being read. Top-left text: state, current leading guess with its vote count, last printed name.
+
+Options: `--preview [ADDR]` (use `0.0.0.0:8090` to share on the LAN; there is no password, so mtgcat warns), `--preview-fps N` (default 10), `--preview-width PX` (default 960). With nobody connected the preview costs nothing; with a viewer it uses roughly 20% of one core in its own thread, and a slow viewer only drops its own frames.
+
 ## How it decides
 
 1. Find the card in the frame. Two methods run: closed contours, and Hough lines that form a card-shaped

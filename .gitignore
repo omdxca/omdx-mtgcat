@@ -6,3 +6,10 @@
 # Test images (Scryfall card images, live camera frames, synthetic derivatives)
 /samples/
 /debug/
+# scratch space for test runs (logs, jsonl, debug dumps)
+/scratch/
+/cards.txt
+/*.log
+/*.out
+/*.err
+/debug*/

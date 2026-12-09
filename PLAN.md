@@ -235,6 +235,7 @@ omdx-mtgcat/
     config.rs           defaults, data dir, thresholds
     pipeline.rs         wires source -> detector -> tracker -> reader -> matcher -> output
     output.rs           plain / NDJSON printer, exit codes
+    preview/            MJPEG-over-HTTP preview server, encoder thread, overlay drawing
     capture/
       mod.rs            trait FrameSource { fn next_frame() -> Result<Frame> }
       v4l.rs            device pick, format negotiate (MJPG/YUYV), mmap stream
@@ -427,6 +428,17 @@ Accuracy uses tesseract only, one image per card (no voting): 20 Scryfall `norma
   - With the vision model on port 8081: `--once` printed "Strix Serenade" after about 13 s. 4 vision calls; one misread "Sirens Serenade" was rejected.
   - Streaming for 40 s: 12/12 vision reads correct, printed once, written to `-o`, no false swaps. (Before the detection fixes, an earlier run had false swaps and invented names. That's why the strict matching, NONE prompt, tighter aspect and smaller stickiness bonus exist.)
 
+### 15.6b Preview stream (`--preview`)
+
+Why: only one process can stream from `/dev/video0`, so `mpv` and `mtgcat` can't both read the camera. mtgcat now owns the camera and re-serves its frames.
+
+- **Server** (`src/preview/mod.rs`, std only): `--preview [ADDR]` (default `127.0.0.1:8090`, localhost unless asked; non-local binds print a warning, there's no auth). `/` and `/stream.mjpg` give `multipart/x-mixed-replace` JPEG (HTTP/1.0, boundary `mtgcatframe`); `/snapshot.jpg` one frame; `/view` a tiny HTML page. Max 16 viewers.
+- **Cost:** the capture thread copies a raw frame into the hub only when a viewer is connected and at most `--preview-fps` (default 10) times a second. A separate encoder thread sleeps when nobody is connected; otherwise it decodes, shrinks by an integer box filter to about `--preview-width` (default 960), draws the overlay and JPEG-encodes (about 20 ms per frame, so about 20% of a core). Each viewer thread takes only the newest frame, so a slow viewer skips frames and never delays others or the detector. The pipeline only stores a small `Overlay` struct per processed frame. The preview keeps running while the vision model is busy.
+- **Overlay** (`src/preview/overlay.rs`, `font8x8` bitmap font, no system libs): card outline coloured by state (grey searching, orange poor picture, yellow reading, green confident), cyan title box (drawn rotated when the best read was upside down), and a top-left panel with the state, the leading guess with its vote count and the last printed name. The outline is dropped if the pipeline stops updating for 6 s.
+- **Camera busy:** `CameraSource::open` now waits for the first frame and turns `EBUSY` into: "camera /dev/video0 is busy: ... run `mtgcat --preview` ... mpv ..." (exit 4).
+- **mpv flags that work** (tested 0.41): `mpv --profile=low-latency --demuxer-lavf-format=mpjpeg --vo=kitty --vo-kitty-use-shm=yes http://127.0.0.1:8090/`. mpv also autodetects the stream without `--demuxer-lavf-format=mpjpeg`, but the flag skips probing. mpv warns that mpjpeg has no timestamps; harmless with `low-latency` (untimed).
+- **Tests:** overlay colours/scaling/title box/clipping, part framing, headers, routing, a loopback server with two simultaneous viewers plus snapshot and 404, viewer count returning to zero, slow viewers get the newest frame, box downscale, render dimensions.
+
 ### 15.7 Known limitations (v0.0.1)
 
 - tesseract needs a reasonably sharp title (about 25 px or taller). With this camera, hold the card closer, so it fills more of the frame, and let focus settle, or run the vision server.
@@ -434,6 +446,7 @@ Accuracy uses tesseract only, one image per card (no voting): 20 Scryfall `norma
 - Strong glare on the title blocks reading.
 - The vision model can still invent a name when the crop is wrong. The confidence rule and the 3-vote rule are the guard. `--confirm` is there for catalog-grade accuracy.
 - Card detection is tuned on one scene and synthetic data. A busy background or a hand covering a corner can produce a wrong quad, which then just reads nothing.
+- The preview is MJPEG only (no audio, no authentication); on a slow link lower `--preview-fps` / `--preview-width`.
 - No camera controls (focus, exposure) are set; the camera runs with its own defaults.
 
 ### 15.8 v0.0.2 seams kept
