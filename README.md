@@ -142,6 +142,7 @@ mtgcat --method image --set             # "Strix Serenade (mh3 #71)"
 mtgcat --method both                    # picture first, title read when the picture is not conclusive
 mtgcat index query photo.jpg            # show the best candidates for an image
 mtgcat index eval --root .              # accuracy and timing over samples/ (see tests/art-queries.tsv)
+mtgcat mpv --method image --set         # viewer + reader: reader options pass through as usual
 ```
 
 How it decides:
@@ -190,7 +191,7 @@ in several sets, so the set can only be as precise as the images:
 To know which printings share an artwork, mtgcat needs Scryfall's `default_cards` bulk file (every
 printing). Two ways:
 
-- `scripts/fetch-scryfall-images.sh -b default_cards` downloads every printing's image (about twice
+- `scripts/fetch-scryfall-images-all-prints.sh` (same as `fetch-scryfall-images.sh -b default_cards`) downloads every printing's image (about twice
   the images), then `mtgcat index build --bulk default_cards` indexes all of them. Prints that share art
   but differ in frame or border are then often told apart; when their inlier counts are within 15%, the
   set is reported as ambiguous with all of them as candidates.

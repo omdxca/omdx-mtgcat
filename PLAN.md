@@ -507,6 +507,7 @@ Ryan approved keeping picture matching separate from the title method: `--method
 - `mtgcat index build [--bulk unique_artwork|default_cards] [--keypoints N] [-j N]`: reads the fetch script's manifest and images (`~/.local/share/mtgcat/images/<bulk>-small.tsv`, `<bulk>/small/`) and the bulk JSONL (names, oracle ids, faces, illustration ids; art-series cards are skipped because they repeat a real card's art under another name), extracts features on all cores (rayon) with progress, and writes `~/.local/share/mtgcat/art/art-v1.{bin,kp,cards.jsonl,meta.json}` atomically (meta last). Re-runnable. Default `--bulk unique_artwork`; `default_cards` must be asked for because it is about twice the images and index.
 - `mtgcat index info | query IMAGE... | eval [--root DIR]`.
 - Run options: `--method text|image|both`, `--set`, `--shortlist 50`, `--query-keypoints 800`, `--min-inliers 30`, `--inlier-ratio 2` (and a hidden `--match-region` used for experiments).
+- `mtgcat mpv` / `mtgcat vlc` pass `--method` and `--set` to the reader they start, like any other reader option.
 - Missing index: `--method image|both` exits 3 with the two setup steps (fetch script, then `mtgcat index build`).
 
 ### 16.2 Matcher (`src/art/`)

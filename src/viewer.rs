@@ -641,6 +641,13 @@ mod tests {
     }
 
     #[test]
+    fn picture_method_and_set_go_to_the_reader() {
+        let sp = split_args(&v(&["--method", "image", "--set", "--json", "--", "--fullscreen"])).unwrap();
+        assert_eq!(sp.reader, v(&["--method", "image", "--set", "--json"]));
+        assert_eq!(sp.player, v(&["--fullscreen"]));
+    }
+
+    #[test]
     fn preview_address_forms() {
         assert_eq!(split_args(&v(&["--preview", "127.0.0.1:8095"])).unwrap().preview, "127.0.0.1:8095");
         assert_eq!(split_args(&v(&["--preview=127.0.0.1:8096"])).unwrap().preview, "127.0.0.1:8096");
