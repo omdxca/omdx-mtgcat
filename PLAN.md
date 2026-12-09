@@ -1,6 +1,6 @@
 # mtgcat v0.0.1 implementation plan
 
-Status: plan for review. No Cargo.toml or source exists yet. Date: 2026-12-09. Author: omdx-mtgcat agent for Ryan Warren.
+Status: **v0.0.1 implemented** (2026-12-09). Sections 1 to 14 are the original plan; **section 15 records the approved design changes and what was actually built and measured**, and wins where they differ. Author: omdx-mtgcat agent for Ryan Warren.
 
 `mtgcat` is a Rust command line tool. It watches a USB camera, detects a Magic: The Gathering card held in front of it, and prints the card's name.
 
@@ -68,7 +68,7 @@ Design consequence: avoid crates that need missing `-dev` packages (`opencv`, `l
 - No dedicated card-recognition or embedding-for-images model is installed. `bge-m3` is a text embedding model and is not needed.
 - Speed numbers for vision models on this machine are not measured. `models bench` should be run on the chosen model in milestone 6 before any latency claim is made.
 
-### 3.3 Camera: BLOCKER, not visible to the machine right now
+### 3.3 Camera (resolved 12:5x: the C920 works on the front USB port; see section 15.1)
 
 Checked at 12:43:
 
@@ -323,3 +323,121 @@ See `Makefile` in this directory. Targets: `build`, `release`, `test`, `install`
 - It never runs sudo, apt or any one-off system change, and never installs cargo-deb for you.
 - `make install` as a normal user writes only to `~/.local` by default. For a system install use the `.deb` with `sudo dpkg -i` by hand.
 - Until `Cargo.toml` exists (milestone 0) every target except `help` stops with a clear message.
+
+## 15. v0.0.1 as built (2026-12-09)
+
+### 15.1 Camera facts
+
+- Logitech HD Pro Webcam C920 (046d:082d) on `/dev/video0`. Its stable path is `/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_872D027F-video-index0`, which is mtgcat's default device. The rear USB port didn't work; the front port does.
+- MJPEG, H.264 and YUYV up to 1920x1080 (YUYV up to 2304x1536). mtgcat uses MJPEG 1920x1080 and falls back to YUYV. The `v4l` crate needs only kernel ioctls.
+- `ryanw` has read/write access through a logind ACL. No `video` group change or `v4l-utils` was needed.
+- The first frames are overexposed, so mtgcat ignores the first second (`--warmup 1.0`).
+- Autofocus (continuous) is on. With the card held about 15 cm away, leaning on a bottle, the title text is about 15 px tall and soft. Sharpness is 3 to 12, against 400 to 2000 for a clean synthetic photo. tesseract can't read that, but the vision model can (section 15.6).
+- A raw ffmpeg frame (`samples/live-card.jpg`) is **not mirrored**. Mirroring seen in a preview app comes from that app, not the capture path.
+
+### 15.2 Approved design changes (implemented)
+
+1. **Sharpness gating.** Each title crop gets a variance-of-Laplacian score, measured after resizing to 400 px wide, plus checks for glare (share of pixels >= 250), brightness and contrast.
+   - Frames below threshold are never sent to tesseract.
+   - Flags: `--min-sharpness` (default 20), `--max-glare` (0.08).
+   - The vision model has its own, looser gate: `--vlm-min-sharpness 3`. Measured: a 1 px Gaussian blur scores about 100, 2 px about 4 to 20, 4 px about 2.5.
+2. **Confidence rule.** A read counts only when all three hold:
+   - OCR confidence >= `--min-ocr-conf` (25; tesseract's confidence is poorly calibrated on the Beleren title font)
+   - match score >= `--min-score` (0.85)
+   - lead over the best *different* card >= `--min-margin` (0.06). An exact match only has to beat the runner-up, for real name pairs like Lightning Bolt and Lightning Colt.
+3. **Continuous reading and voting.**
+   - While a card is in view, mtgcat reads every `--read-interval` (0.2 s).
+   - Each confident read is a vote. A name is printed once it has `--votes` (3) votes and leads.
+   - If a different name later reaches 3 votes and leads the printed one by `--correction-margin` (2), mtgcat prints a correction: `New (corrected, was: Old)`, or `{"event":"corrected","previous":...}` in JSON.
+   - Votes reset when the card leaves the frame for `--absent` (0.8 s).
+4. **`--confirm`.** mtgcat shows its guess on stderr; Enter accepts and `r` re-reads (resets the votes). It's off by default.
+
+### 15.3 Mirroring: `--flip none|h|v|auto` (default auto)
+
+- Upright and 180-degree reads are always tried.
+- `auto` adds left-right and top-bottom mirrored reads only when the normal reads aren't confident, and keeps whichever matches best.
+- `h` or `v` reads mirrored first.
+- Measured on mirrored synthetic photos: 17/20 correct with `auto`. On the real camera nothing is mirrored, so `auto` only costs extra tesseract calls on frames that are unreadable anyway.
+
+### 15.4 Streaming and card swaps
+
+- Without `--once`, mtgcat runs until Ctrl-C. Each card is one line on stdout, flushed per line, so `| tee` works.
+- `-o/--output FILE` appends the same lines (text, or JSONL with `--json`).
+- A **new card** (new session, new vote) starts in either of two cases:
+  - the card leaves the frame for `--absent` seconds;
+  - the 64-bit dHash of the flattened card's art box changes by more than `--swap-bits` (20) for 3 frames that also **agree with each other**. Detection glitches give hashes that disagree, so they're ignored. This catches a quick swap even with no empty frame in between.
+- A swap is never reported as a correction. A correction is always the same physical card.
+- Before anything has printed, a "swap" only re-anchors the session and keeps the votes. That's almost always the detector settling on a better outline.
+- Unit tests: `stream::back_to_back_swaps_are_new_cards` (A, B, C, A with no gaps prints 4 cards and no corrections), `swap_with_unreadable_frames_between`, `correction_stays_in_session`, `early_reanchor_keeps_votes`, `remove_and_present_again_prints_twice`.
+
+### 15.5 Detection and reading (changes from section 6)
+
+- **Card finder.** Canny edges at 640 px wide, then two sources of candidates:
+  - outer and hole contours (convex hull, then a 4-point polygon or the minimum-area rectangle);
+  - Hough line pairs that form card-shaped quads. Three-sided quads are completed from the 63:88 aspect when one side has no edge, for example a card top against a dark object or a bottom cut by the frame.
+- **Candidate scoring.** Each side scores its edge support minus the support on its extensions past the corners, because card edges stop there. There's a small bonus for size and for being near the previous frame's quad, and a penalty for landscape, which stops the lower half of a card (also roughly 1.4:1) from winning. Aspect tolerance is 10%.
+- **Contours alone failed on the live scene.** The card outline merged with the table and bottle edges. The line finder fixed that.
+- **Reading.** Three crops per orientation, run in parallel through the `tesseract` CLI:
+  - a title strip for a quad on the outer border (PSM 7);
+  - a title strip for a quad on the inner frame (PSM 7);
+  - the top 20% of the card in block mode (PSM 6), where each line is matched separately. This rescues slightly wrong quads.
+  - Strips are contrast-stretched and padded with white; text touching the edge broke tesseract.
+- **Matcher.**
+  - Folds common OCR confusions (1/l, 0/o, 5/s, 8/b, rn/m) and accepts a missing space ("SolRing").
+  - Ignores trailing junk words with a penalty.
+  - Whole card names win over identical face names; for example, "Lightning Bolt" isn't the face of "Emeritus of Conflict // Lightning Bolt".
+  - The data has 35,336 names (English, no tokens or art cards) and 37,081 searchable aliases. A match takes about 30 to 60 ms.
+- **Vision fallback** (`--reader auto`, the default):
+  - It's used only if `GET {endpoint}/models` answers at startup. Otherwise it's off, with a note at `-v`.
+  - It's called for frames with no confident tesseract read, at most once per `--vlm-interval` (2 s).
+  - It gets the top 20% of the card and must answer NONE when no title is visible.
+  - Its answer is matched strictly (no prefix leniency). This was needed: "Ghastly Golem" became "Ghastly", and a quad missing the title produced invented names like "Goblin King".
+  - It still has to pass the confidence rule and the vote.
+
+### 15.6 Measured results (buzz, release build)
+
+`make test`: 37 unit tests pass, with no camera, network or model needed.
+
+Accuracy uses tesseract only, one image per card (no voting): 20 Scryfall `normal` scans and synthetic 1280x720 photos made from them by `scripts/synth.py`.
+
+| Set | Correct | Wrong | Notes |
+| --- | --- | --- | --- |
+| Clean scans | 19/20 | 0 | The miss is Fire // Ice (split card, sideways titles: not supported) |
+| Photo (perspective, rotation, clutter) | 17/20 | 0 | |
+| Upside down | 19/20 | 0 | |
+| Mirrored (`--flip auto`) | 17/20 | 0 | |
+| Dark (35% brightness) | 15/20 | 0 | |
+| Blur, 1 px | 15/20 | 0 | |
+| Blur, 2 px | 1/20 | 0 | 18 gated out |
+| Blur, 4 px | 0/20 | 0 | All gated out |
+| Glare over the title | 0/20 | 0 | Unreadable; no wrong names |
+
+- **No wrong name was printed in any set.**
+- **Sequences** (`--sequence`, frames 0.25 s apart, `scripts/sequences.py`):
+  - blurry then clear: nothing during the 6 blurry frames, then "Serra Angel" once;
+  - 4 back-to-back swaps: 4 names, 3 "swapped in" events, no corrections;
+  - fake "Lightning Helix" title then the real card: "Lightning Helix", then "Lightning Bolt (corrected, was: Lightning Helix)" (JSON `corrected`, votes 5 vs 3).
+- **Speed:**
+  - tesseract takes 100 to 135 ms per call; 6 calls run in parallel per frame;
+  - detection, decode and warp take about 65 ms per 1080p frame;
+  - about 0.6 to 0.8 s per still image with all crops; about 1.2 s when mirrored tries run too.
+  - qwen2.5-vl-3b (Q4_K_M, `-ngl 2`, mostly CPU because qwen3-8b holds the iGPU) takes about 2.5 to 3.5 s per read.
+- **Live camera, Strix Serenade, card about 15 cm away, autofocus:**
+  - tesseract only: every frame gated as blurry (sharpness about 3.5), so the status read "card in view, waiting for a clear picture" and `--once --timeout 15` exited 5.
+  - With the vision model on port 8081: `--once` printed "Strix Serenade" after about 13 s. 4 vision calls; one misread "Sirens Serenade" was rejected.
+  - Streaming for 40 s: 12/12 vision reads correct, printed once, written to `-o`, no false swaps. (Before the detection fixes, an earlier run had false swaps and invented names. That's why the strict matching, NONE prompt, tighter aspect and smaller stickiness bonus exist.)
+
+### 15.7 Known limitations (v0.0.1)
+
+- tesseract needs a reasonably sharp title (about 25 px or taller). With this camera, hold the card closer, so it fills more of the frame, and let focus settle, or run the vision server.
+- Split cards (sideways titles) and some special frames aren't read. Neither are non-English cards.
+- Strong glare on the title blocks reading.
+- The vision model can still invent a name when the crop is wrong. The confidence rule and the 3-vote rule are the guard. `--confirm` is there for catalog-grade accuracy.
+- Card detection is tuned on one scene and synthetic data. A busy background or a hand covering a corner can produce a wrong quad, which then just reads nothing.
+- No camera controls (focus, exposure) are set; the camera runs with its own defaults.
+
+### 15.8 v0.0.2 seams kept
+
+- `CardIdentity.set` exists; JSON omits it while it's unknown.
+- The full flattened card is kept per read, so the collector line (bottom left) can be cropped later.
+- The art hash used for swaps can later rank printings.

@@ -45,7 +45,7 @@ impl Vlm {
                 "role": "user",
                 "content": [
                     {"type": "image_url", "image_url": {"url": url}},
-                    {"type": "text", "text": "This is the top of a Magic: The Gathering card. Reply with the card name printed in its title bar only, exactly as printed, no other text."}
+                    {"type": "text", "text": "This is the top of a Magic: The Gathering card. Reply with the card name printed in its title bar, exactly as printed, and nothing else. If no title bar with a name is clearly visible, reply NONE. Do not guess from the artwork."}
                 ]
             }]
         });
@@ -56,7 +56,10 @@ impl Vlm {
             .context("VLM request")?
             .body_mut()
             .read_json()?;
-        let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").lines().next().unwrap_or("").trim().trim_matches('"').to_string();
+        let mut text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").lines().next().unwrap_or("").trim().trim_matches('"').to_string();
+        if text.eq_ignore_ascii_case("none") || text.eq_ignore_ascii_case("none.") {
+            text.clear();
+        }
         Ok(RawRead { lines: vec![(text.clone(), VLM_CONFIDENCE)], text, confidence: VLM_CONFIDENCE, reader: "vlm", millis: t0.elapsed().as_millis() })
     }
 }

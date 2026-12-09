@@ -21,7 +21,7 @@ pub struct DetectConfig {
 
 impl Default for DetectConfig {
     fn default() -> Self {
-        DetectConfig { work_width: 640, min_area_frac: 0.03, aspect_tol: 0.13 }
+        DetectConfig { work_width: 640, min_area_frac: 0.03, aspect_tol: 0.10 }
     }
 }
 
@@ -339,7 +339,7 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
         .into_iter()
         .map(|(q, a)| {
             let near_prev = prev.map_or(false, |p| (0..4).all(|i| dist((p[i].0 * scale, p[i].1 * scale), q[i]) < small.width() as f32 * 0.035));
-            (q, a, quad_score(&support_map, &q) + 0.15 * a.sqrt() - if landscape(&q) { 0.1 } else { 0.0 } + if near_prev { 0.12 } else { 0.0 })
+            (q, a, quad_score(&support_map, &q) + 0.15 * a.sqrt() - if landscape(&q) { 0.1 } else { 0.0 } + if near_prev { 0.05 } else { 0.0 })
         })
         .collect();
     scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
