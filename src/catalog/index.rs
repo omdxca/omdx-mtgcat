@@ -23,6 +23,9 @@ pub struct Meta {
     /// Unix seconds.
     pub fetched_at: u64,
     pub count: usize,
+    /// Cards carry their Scryfall page (`u`, v0.0.3+). Data without it is refetched by `data update`.
+    #[serde(default)]
+    pub links: bool,
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -86,10 +89,10 @@ mod tests {
     fn roundtrip() {
         let d = tempfile::tempdir().unwrap();
         let cards = vec![
-            CardEntry { name: "Fog".into(), oracle_id: "a".into(), faces: vec![] },
-            CardEntry { name: "Fire // Ice".into(), oracle_id: "b".into(), faces: vec!["Fire".into(), "Ice".into()] },
+            CardEntry { name: "Fog".into(), oracle_id: "a".into(), faces: vec![], uri: None },
+            CardEntry { name: "Fire // Ice".into(), oracle_id: "b".into(), faces: vec!["Fire".into(), "Ice".into()], uri: None },
         ];
-        let meta = Meta { schema: SCHEMA, source: "test".into(), source_updated_at: "x".into(), fetched_at: 1, count: 2 };
+        let meta = Meta { schema: SCHEMA, source: "test".into(), source_updated_at: "x".into(), fetched_at: 1, count: 2, links: true };
         save(d.path(), &cards, &meta).unwrap();
         let c = load(d.path()).unwrap();
         assert_eq!(c.cards, cards);

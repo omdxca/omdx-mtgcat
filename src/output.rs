@@ -34,6 +34,9 @@ pub struct Record<'a> {
     /// set_confidence, set_candidates.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub set: Option<&'a crate::art::SetInfo>,
+    /// Only with --link: Scryfall page (utm parameters removed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scryfall_uri: Option<String>,
     pub orient: &'a str,
     pub session: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,9 +63,10 @@ impl Output {
             serde_json::to_string(r).unwrap_or_default()
         } else {
             let set = r.set.map_or(String::new(), |s| s.suffix());
+            let link = r.scryfall_uri.as_deref().map_or(String::new(), |u| format!(" {u}"));
             match r.previous {
-                Some(p) => format!("{}{set} (corrected, was: {p})", r.id.name),
-                None => format!("{}{set}", r.id.name),
+                Some(p) => format!("{}{set} (corrected, was: {p}){link}", r.id.name),
+                None => format!("{}{set}{link}", r.id.name),
             }
         }
     }
@@ -101,7 +105,7 @@ mod tests {
     #[test]
     fn text_and_json_lines() {
         let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
-        let r = Record { event: "corrected", id: &id, previous: Some("Frog"), score: 0.9, ocr_conf: 80.0, votes: 5, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, orient: "upright", session: 2, source: None, ts: 1.0 };
+        let r = Record { event: "corrected", id: &id, previous: Some("Frog"), score: 0.9, ocr_conf: 80.0, votes: 5, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 2, source: None, ts: 1.0 };
         assert_eq!(Output { json: false, file: None }.line(&r), "Fog (corrected, was: Frog)");
         let j: serde_json::Value = serde_json::from_str(&Output { json: true, file: None }.line(&r)).unwrap();
         assert_eq!(j["event"], "corrected");
@@ -113,7 +117,7 @@ mod tests {
     fn set_fields_only_when_given() {
         let id = CardIdentity { name: "Strix Serenade".into(), oracle_id: "x".into(), face: None, set: None };
         let si = crate::art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![] };
-        let mut r = Record { event: "card", id: &id, previous: None, score: 0.9, ocr_conf: 0.0, votes: 2, reader: "image", method: "image", inliers: Some(150), runner_up: Some(12), set: None, orient: "upright", session: 1, source: None, ts: 1.0 };
+        let mut r = Record { event: "card", id: &id, previous: None, score: 0.9, ocr_conf: 0.0, votes: 2, reader: "image", method: "image", inliers: Some(150), runner_up: Some(12), set: None, scryfall_uri: None, orient: "upright", session: 1, source: None, ts: 1.0 };
         let text = Output { json: false, file: None };
         let json = Output { json: true, file: None };
         assert_eq!(text.line(&r), "Strix Serenade");
@@ -132,13 +136,28 @@ mod tests {
     }
 
     #[test]
+    fn link_is_appended_and_in_json() {
+        let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
+        let mut r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, source: None, ts: 1.0 };
+        let (text, json) = (Output { json: false, file: None }, Output { json: true, file: None });
+        assert!(serde_json::from_str::<serde_json::Value>(&json.line(&r)).unwrap().get("scryfall_uri").is_none(), "no link without --link");
+        r.scryfall_uri = Some("https://scryfall.com/card/m10/1/fog".into());
+        assert_eq!(text.line(&r), "Fog https://scryfall.com/card/m10/1/fog");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&json.line(&r)).unwrap()["scryfall_uri"], "https://scryfall.com/card/m10/1/fog");
+        let si = crate::art::SetInfo { set: "m10".into(), collector_number: "1".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![] };
+        r.set = Some(&si);
+        r.previous = Some("Frog");
+        assert_eq!(text.line(&r), "Fog (m10 #1) (corrected, was: Frog) https://scryfall.com/card/m10/1/fog");
+    }
+
+    #[test]
     fn appends_to_file() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("cards.txt");
         std::fs::write(&p, "Old\n").unwrap();
         let mut o = Output::new(false, Some(&p)).unwrap();
         let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
-        let r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, orient: "upright", session: 1, source: None, ts: 1.0 };
+        let r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, source: None, ts: 1.0 };
         o.emit(&r).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "Old\nFog\n");
     }

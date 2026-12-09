@@ -571,3 +571,13 @@ Sequences (file mode, 0.25 s per frame): swaps prints Counterspell, Llanowar Elv
 - Strong glare and heavy blur (4 px) are mostly reported as not sure.
 - Set detection can't separate prints with identical images (stamped promos, reprints with the same frame); they are reported as ambiguous, not guessed.
 - The index is 624 MB (unique_artwork); default_cards roughly doubles it. Build ~100 s.
+
+## 17. v0.0.3: Scryfall link (`--link`, built 2026-12-09, branch `image-match`)
+
+- **Flag:** `--link`, opt-in like `--set`. Text appends ` <url>` to the line (after any `(corrected, was: ...)`); JSON gets `scryfall_uri` only with the flag.
+- **Which URL** (`src/link.rs`, `pipeline::link_for`): a picture match that named this card gives the printing's page `https://scryfall.com/card/{set}/{collector_number}/{slug}` from the index record (`ArtCard.set`, `.collector_number`, `.name`; `ArtHit.print`). This is independent of `--set` and of `set_confidence`: the matched image's printing is a real page of the right card. Everything else (title reads, `both` fallbacks) gives the oracle card's page.
+- **Where the oracle page comes from:** `CardEntry.uri` (`"u"` in `names-v1.jsonl`), the `scryfall_uri` of the `oracle_cards` row, utm removed and `https://scryfall.com/` cut off (about 1.3 MB for 35k names). `names-meta` gains `links: true`; `data update` refetches when it is false, so existing installs fix themselves with one `mtgcat data update`. Without a stored page the link is `https://scryfall.com/search?q=!"Name"` (checked: 303 to the card page).
+- **Why not derive from ids alone:** the oracle page needs the set and number of Scryfall's default printing, which the Oracle id does not give; `scryfall.com/search?q=oracleid:...` returns a results page, not the card. The picture index already stores set and number, so printings need no rebuild. Slugs follow Scryfall (ASCII, lower case, apostrophes dropped, other runs become `-`); a slug that is a little off is redirected by Scryfall (checked with a wrong slug: 301).
+- **utm:** `strip_utm` removes every `utm_*` parameter and fragments (Scryfall adds `?utm_source=api`).
+- **Tests:** URL building (slugs, percent-encoding of `1\u2605`, case), utm stripping, shorten/expand, catalog fallback, output line and JSON, `mtgcat mpv` argument pass-through, names parsing of `scryfall_uri`.
+

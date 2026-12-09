@@ -81,6 +81,8 @@ pub struct ArtHit {
     pub runner_up: u32,
     pub accepted: bool,
     pub set: Option<art::SetInfo>,
+    /// The printing whose image matched best (its page is the --link target).
+    pub print: art::PrintRef,
     pub ms: f64,
 }
 
@@ -342,6 +344,7 @@ impl<'a> Pipeline<'a> {
             runner_up: m.runner_up,
             accepted: m.accepted,
             set: ix.set_info(&m),
+            print: c.print_ref(),
             ms: m.ms(),
         };
         if self.args.verbose >= 2 {
@@ -480,9 +483,18 @@ fn whole_is_card(img: &RgbImage) -> bool {
     (ar / CARD_ASPECT - 1.0).abs() < 0.06
 }
 
-fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a: &'b Attempt, votes: u32, session: u64, source: Option<&'b str>, want_set: bool) -> Record<'b> {
+/// `--link`: the page of the matched printing when a picture matched this card, else the card's own page.
+fn link_for(cat: &Catalog, id: &CardIdentity, a: &Attempt) -> String {
+    match a.art.as_ref().filter(|h| h.id.name == id.name) {
+        Some(h) => crate::link::print_url(&h.print.set, &h.print.collector_number, &h.print.name),
+        None => cat.card_url(id),
+    }
+}
+
+fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<&'b str>, a: &'b Attempt, votes: u32, session: u64, source: Option<&'b str>, want_set: bool, link: Option<String>) -> Record<'b> {
     let pic = a.art.as_ref().filter(|h| h.id.name == id.name);
     Record {
+        scryfall_uri: link,
         method: a.method(),
         inliers: pic.map(|h| h.inliers),
         runner_up: pic.map(|h| h.runner_up),
@@ -756,7 +768,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     p.stats.printed += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
-                    out.emit(&record("card", &id, None, &att, votes, session, source, a.set))?;
+                    out.emit(&record("card", &id, None, &att, votes, session, source, a.set, a.link.then(|| link_for(p.catalog, &id, &att))))?;
                 }
                 StreamEvent::Corrected { session, id, previous, votes } => {
                     if !accepted(&id.name) {
@@ -766,7 +778,7 @@ pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: 
                     p.stats.corrected += 1;
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
-                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source, a.set))?;
+                    out.emit(&record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, a.link.then(|| link_for(p.catalog, &id, &att))))?;
                 }
                 _ => {}
             }

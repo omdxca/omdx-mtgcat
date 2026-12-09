@@ -240,18 +240,20 @@ pub(crate) mod tests {
         let mut cards: Vec<CardEntry> = names
             .iter()
             .enumerate()
-            .map(|(i, n)| CardEntry { name: n.to_string(), oracle_id: format!("id-{i}"), faces: vec![] })
+            .map(|(i, n)| CardEntry { name: n.to_string(), oracle_id: format!("id-{i}"), faces: vec![], uri: None })
             .collect();
         cards.push(CardEntry {
             name: "Emeritus of Conflict // Lightning Bolt".into(),
             oracle_id: "id-em".into(),
             faces: vec!["Emeritus of Conflict".into(), "Lightning Bolt".into()],
+            uri: Some("card/mkm/1/emeritus-of-conflict-lightning-bolt".into()),
         });
-        cards.push(CardEntry { name: "Fire // Ice".into(), oracle_id: "id-fi".into(), faces: vec!["Fire".into(), "Ice".into()] });
+        cards.push(CardEntry { name: "Fire // Ice".into(), oracle_id: "id-fi".into(), faces: vec!["Fire".into(), "Ice".into()], uri: None });
         cards.push(CardEntry {
             name: "Delver of Secrets // Insectile Aberration".into(),
             oracle_id: "id-dl".into(),
             faces: vec!["Delver of Secrets".into(), "Insectile Aberration".into()],
+            uri: None,
         });
         Catalog::from_entries(cards)
     }

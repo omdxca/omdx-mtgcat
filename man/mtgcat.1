@@ -108,6 +108,9 @@ How cards are recognised (default text). \fBtext\fR reads the title (tesseract, 
 .B \-\-set
 Picture matches only (also accepted by \fBmtgcat mpv\fR and \fBmtgcat vlc\fR, which pass it to their reader, like \fB\-\-method\fR): also print the set code and collector number of the matched printing, e.g. \fBStrix Serenade (mh3 #71)\fR. A trailing \fB?\fR means other printings of the same artwork are unknown; \fB(mh3 #71 or: sld #5, ...)\fR lists printings with the same art that could not be told apart. With \fB\-\-json\fR adds \fBset\fR, \fBcollector_number\fR, \fBset_exact\fR, \fBset_confidence\fR (exact, ambiguous, unknown) and \fBset_candidates\fR. Off by default; output without it is unchanged.
 .TP
+.B \-\-link
+Also print the card's Scryfall page URL after the name (also accepted by \fBmtgcat mpv\fR and \fBmtgcat vlc\fR). After a picture match it is the matched printing's page, \fBhttps://scryfall.com/card/SET/NUMBER/slug\fR, built from the picture index. Otherwise it is the card's own page from the name data (\fBmtgcat data update\fR stores it since v0.0.3; name data from older versions has none and \fBdata update\fR refetches once; until then the link is Scryfall's exact\-name search, which redirects to the card). Scryfall's utm_source parameter is removed. With \fB\-\-json\fR adds \fBscryfall_uri\fR. Off by default; output without it is unchanged.
+.TP
 .B \-\-shortlist \fIN\fR, \-\-query\-keypoints \fIN\fR, \-\-min\-inliers \fIN\fR, \-\-inlier\-ratio \fIX\fR
 Picture matching: candidates re-ranked (50), keypoints from the camera card (800), and the accept rule: at least N inliers (30) and X times (2) the inliers of the best different card.
 .SH PICTURE MATCHING

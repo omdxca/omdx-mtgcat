@@ -55,6 +55,9 @@ pub struct ArtCard {
 
 impl ArtCard {
     /// "mh3 #71"
+    pub fn print_ref(&self) -> super::PrintRef {
+        super::PrintRef { id: self.scryfall_id.clone(), name: self.name.clone(), set: self.set.clone(), collector_number: self.collector_number.clone() }
+    }
     pub fn print_label(&self) -> String {
         format!("{} #{}", self.set, self.collector_number)
     }

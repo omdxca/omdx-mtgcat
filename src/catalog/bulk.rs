@@ -50,6 +50,8 @@ struct RawCard {
     lang: String,
     #[serde(default)]
     card_faces: Vec<RawFace>,
+    #[serde(default)]
+    scryfall_uri: Option<String>,
 }
 
 /// Layouts that are not real, playable cards held up to the camera.
@@ -77,7 +79,7 @@ pub fn parse_line(line: &str, include_tokens: bool) -> Result<Option<CardEntry>>
         return Ok(None);
     }
     let faces = if c.card_faces.len() > 1 { c.card_faces.into_iter().map(|f| f.name).collect() } else { vec![] };
-    Ok(Some(CardEntry { name: c.name, oracle_id: c.oracle_id.unwrap_or_default(), faces }))
+    Ok(Some(CardEntry { name: c.name, oracle_id: c.oracle_id.unwrap_or_default(), faces, uri: c.scryfall_uri.as_deref().map(crate::link::shorten) }))
 }
 
 pub fn parse_stream(r: impl Read, include_tokens: bool) -> Result<Vec<CardEntry>> {
@@ -115,7 +117,7 @@ fn now() -> u64 {
 pub fn update(dir: &Path, force: bool, include_tokens: bool) -> Result<String> {
     let old = index::read_meta(dir);
     if let Some(m) = &old {
-        if !force && m.schema == SCHEMA && now().saturating_sub(m.fetched_at) < 24 * 3600 {
+        if !force && m.links && m.schema == SCHEMA && now().saturating_sub(m.fetched_at) < 24 * 3600 {
             return Ok(format!(
                 "card data is less than 24 h old ({} names, Scryfall {}); use --force to refetch",
                 m.count, m.source_updated_at
@@ -132,7 +134,7 @@ pub fn update(dir: &Path, force: bool, include_tokens: bool) -> Result<String> {
         .read_json()?;
     let item = list.data.into_iter().find(|i| i.kind == "oracle_cards").ok_or_else(|| anyhow!("no oracle_cards in bulk-data list"))?;
     if let Some(m) = &old {
-        if !force && m.schema == SCHEMA && m.source_updated_at == item.updated_at {
+        if !force && m.links && m.schema == SCHEMA && m.source_updated_at == item.updated_at {
             let mut m = m.clone();
             m.fetched_at = now();
             index::save_meta_only(dir, &m)?;
@@ -158,7 +160,7 @@ pub fn update(dir: &Path, force: bool, include_tokens: bool) -> Result<String> {
     if cards.len() < 1000 {
         bail!("only {} cards parsed; refusing to replace the index", cards.len());
     }
-    let meta = Meta { schema: SCHEMA, source: url, source_updated_at: item.updated_at, fetched_at: now(), count: cards.len() };
+    let meta = Meta { schema: SCHEMA, source: url, source_updated_at: item.updated_at, fetched_at: now(), count: cards.len(), links: true };
     index::save(dir, &cards, &meta)?;
     Ok(format!("saved {} card names to {}", cards.len(), dir.display()))
 }
@@ -168,7 +170,7 @@ mod tests {
     use super::*;
     #[test]
     fn parses_and_filters() {
-        let data = r#"{"name":"Fire // Ice","oracle_id":"a","layout":"split","lang":"en","card_faces":[{"name":"Fire"},{"name":"Ice"}]}
+        let data = r#"{"name":"Fire // Ice","oracle_id":"a","layout":"split","lang":"en","scryfall_uri":"https://scryfall.com/card/mh3/1/fire-ice?utm_source=api","card_faces":[{"name":"Fire"},{"name":"Ice"}]}
 {"name":"Goblin","oracle_id":"t","layout":"token","lang":"en"}
 {"name":"Lightning Bolt","oracle_id":"b","layout":"normal","lang":"en"}
 {"name":"Some Art","oracle_id":"c","layout":"art_series","lang":"en"}
@@ -176,6 +178,8 @@ mod tests {
         let v = parse_stream(data.as_bytes(), false).unwrap();
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].faces, vec!["Fire", "Ice"]);
+        assert_eq!(v[0].uri.as_deref(), Some("card/mh3/1/fire-ice"));
+        assert_eq!(v[1].uri, None);
         assert_eq!(parse_stream(data.as_bytes(), true).unwrap().len(), 3);
     }
 }

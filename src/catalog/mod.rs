@@ -24,6 +24,10 @@ pub struct CardEntry {
     /// Face names for multi-face cards ("Fire", "Ice"); empty otherwise.
     #[serde(rename = "f", default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<String>,
+    /// Scryfall page of the card (`scryfall_uri`, utm removed, `https://scryfall.com/` dropped).
+    /// Added in v0.0.3; names data from older versions lacks it (`mtgcat data update --force`).
+    #[serde(rename = "u", default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 /// What a read resolved to. `set` stays empty in v0.0.1 (v0.0.2 fills it).
@@ -79,7 +83,36 @@ impl Catalog {
         CardIdentity { name: c.name.clone(), oracle_id: c.oracle_id.clone(), face: alias.face.clone(), set: None }
     }
 
+    /// The names-data entry of an identity (by oracle id, else by name).
+    pub fn entry(&self, id: &CardIdentity) -> Option<&CardEntry> {
+        self.cards.iter().find(|c| !id.oracle_id.is_empty() && c.oracle_id == id.oracle_id).or_else(|| self.cards.iter().find(|c| c.name == id.name))
+    }
+
+    /// Scryfall page of the card itself (no particular printing).
+    pub fn card_url(&self, id: &CardIdentity) -> String {
+        match self.entry(id).and_then(|c| c.uri.as_deref()) {
+            Some(u) => crate::link::expand(u),
+            None => crate::link::search_url(&id.name),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.cards.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn card_url_from_stored_path_or_search() {
+        let c = Catalog::from_entries(vec![
+            CardEntry { name: "Fog".into(), oracle_id: "a".into(), faces: vec![], uri: Some("card/m10/1/fog".into()) },
+            CardEntry { name: "Old Data".into(), oracle_id: "b".into(), faces: vec![], uri: None },
+        ]);
+        let id = |n: &str, o: &str| CardIdentity { name: n.into(), oracle_id: o.into(), face: None, set: None };
+        assert_eq!(c.card_url(&id("Fog", "a")), "https://scryfall.com/card/m10/1/fog");
+        assert_eq!(c.card_url(&id("Old Data", "b")), "https://scryfall.com/search?q=%21%22Old%20Data%22");
+        assert_eq!(c.card_url(&id("Fog", "")), "https://scryfall.com/card/m10/1/fog", "by name when no oracle id");
     }
 }

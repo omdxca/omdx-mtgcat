@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.3 (2026-12-09)
+
+- **`--link`** (off by default): print the card's Scryfall page after the name; JSON gains `scryfall_uri`.
+  A picture match links the matched printing (`https://scryfall.com/card/mh3/71/strix-serenade`, built from
+  the set and collector number in the picture index, so no rebuild and no network); a title read links the
+  card's own page from the name data. `mtgcat data update` now stores each card's page (`u` in
+  `names-v1.jsonl`, utm parameters removed) and refetches once when the stored data lacks it; until then the
+  link is Scryfall's exact-name search. `mtgcat data status` shows whether links are stored.
+- `mtgcat mpv|vlc` pass `--link` through.
+
 ## 0.0.2 (2026-12-09)
 
 - **Picture matching**: `--method image` recognises a card by its picture against a local index of

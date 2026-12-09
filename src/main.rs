@@ -8,6 +8,7 @@ mod catalog;
 mod cli;
 mod output;
 mod focus;
+mod link;
 mod pipeline;
 mod preview;
 mod read;
@@ -236,7 +237,7 @@ fn real_main() -> Result<i32> {
             match catalog::index::read_meta(&dir) {
                 Some(m) => {
                     let age_h = (output::now_ts() as u64).saturating_sub(m.fetched_at) / 3600;
-                    println!("dir: {}\nnames: {}\nscryfall updated_at: {}\nfetched: {} h ago\nsource: {}", dir.display(), m.count, m.source_updated_at, age_h, m.source);
+                    println!("dir: {}\nnames: {}\nscryfall updated_at: {}\nfetched: {} h ago\nsource: {}\ncard links (--link): {}", dir.display(), m.count, m.source_updated_at, age_h, m.source, if m.links { "stored" } else { "not stored: run `mtgcat data update` (v0.0.3 refetches once)" });
                 }
                 None => {
                     println!("dir: {}\nno card data; run `mtgcat data update`", dir.display());

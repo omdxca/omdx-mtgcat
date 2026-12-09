@@ -642,8 +642,8 @@ mod tests {
 
     #[test]
     fn picture_method_and_set_go_to_the_reader() {
-        let sp = split_args(&v(&["--method", "image", "--set", "--json", "--", "--fullscreen"])).unwrap();
-        assert_eq!(sp.reader, v(&["--method", "image", "--set", "--json"]));
+        let sp = split_args(&v(&["--method", "image", "--set", "--link", "--json", "--", "--fullscreen"])).unwrap();
+        assert_eq!(sp.reader, v(&["--method", "image", "--set", "--link", "--json"]));
         assert_eq!(sp.player, v(&["--fullscreen"]));
     }
 

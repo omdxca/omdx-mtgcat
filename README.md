@@ -1,8 +1,8 @@
 # mtgcat
 
 Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints its name.
-v0.0.2 adds picture matching (`--method image|both`) and, with `--set`, the set and collector number
-of the matched printing. See [CHANGELOG.md](CHANGELOG.md).
+v0.0.2 added picture matching (`--method image|both`) and, with `--set`, the set and collector number
+of the matched printing; v0.0.3 adds `--link`, the card's Scryfall page. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -139,6 +139,7 @@ Then:
 ```sh
 mtgcat --method image                   # recognise by picture
 mtgcat --method image --set             # "Strix Serenade (mh3 #71)"
+mtgcat --method image --set --link     # "Strix Serenade (mh3 #71) https://scryfall.com/card/mh3/71/strix-serenade"
 mtgcat --method both                    # picture first, title read when the picture is not conclusive
 mtgcat index query photo.jpg            # show the best candidates for an image
 mtgcat index eval --root .              # accuracy and timing over samples/ (see tests/art-queries.tsv)
@@ -200,6 +201,29 @@ printing). Two ways:
   `exact` or `ambiguous` instead of `unknown`.
 
 `mtgcat index build` uses `unique_artwork` unless you pass `--bulk default_cards`.
+
+### Scryfall link (`--link`, off by default, v0.0.3)
+
+`--link` appends the card's Scryfall page to each name and adds `scryfall_uri` to JSON:
+
+```
+$ mtgcat --method image --set --link
+Strix Serenade (mh3 #71) https://scryfall.com/card/mh3/71/strix-serenade
+$ mtgcat --link
+Strix Serenade https://scryfall.com/card/mh3/71/strix-serenade   (the card's own page, from the names data)
+```
+
+- After a **picture match** the link is that printing's page, `https://scryfall.com/card/{set}/{number}/{slug}`,
+  built from the set code and collector number stored in the picture index (no lookup, no rebuild).
+  It follows the matched image even when `--set` says the printing is only a guess (`?` or `or:`): it is
+  always the right card, perhaps another printing of it.
+- For a **title read** (and a `both` read where the picture did not name the card) it is the card's own page,
+  Scryfall's `scryfall_uri` for the Oracle card (the default printing). `mtgcat data update` stores it with
+  each name from v0.0.3 on; names data fetched by an older version has none, so `mtgcat data update`
+  refetches once (`mtgcat data status` says whether links are stored). Until then the link is Scryfall's
+  exact-name search, `https://scryfall.com/search?q=!"Name"`, which redirects to the card page.
+- Scryfall's `?utm_source=api` is removed. No network is used.
+- `mtgcat mpv` and `mtgcat vlc` pass `--link` to their reader.
 
 ## Vision model (optional)
 

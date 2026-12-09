@@ -278,6 +278,10 @@ pub struct RunArgs {
     /// "Strix Serenade (mh3 #71)" (picture matches only; JSON gains set fields)
     #[arg(long)]
     pub set: bool,
+    /// Also print the card's Scryfall page URL (the matched printing's page for a picture match,
+    /// else the card's own page); JSON gains `scryfall_uri`
+    #[arg(long)]
+    pub link: bool,
     /// Title reader for --method text|both
     #[arg(long, value_enum, default_value_t = ReaderMode::Auto)]
     pub reader: ReaderMode,

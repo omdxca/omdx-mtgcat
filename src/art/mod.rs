@@ -73,6 +73,16 @@ impl ArtMatch {
     }
 }
 
+/// The printing whose image matched (for `--link`, and the price lookup in later versions).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrintRef {
+    /// Scryfall card id of the printing.
+    pub id: String,
+    pub name: String,
+    pub set: String,
+    pub collector_number: String,
+}
+
 /// Which printing the picture matched (`--set`).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct SetInfo {
