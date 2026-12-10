@@ -765,6 +765,7 @@ start and duration, `-S` speed; `-h` for all options; needs `ffmpeg`).
 | `make install-local` / `make uninstall` | Install to `~/.local` (`PREFIX=`, `DESTDIR=` for staging), no sudo / remove it |
 | `make deb` | Debian package `target/debian/mtgcat_<version>-1_amd64.deb` |
 | `make release` | Publish a GitHub release `v<version>` with the .deb: checks a clean tree and that the tag is not on origin, runs the tests, builds the .deb, creates the annotated tag, pushes it, and runs `gh release create` with this version's CHANGELOG section (or `--generate-notes`). `DRY_RUN=1` prints the steps only |
+| `make publish` | GitHub release for the latest local tag (`git describe --tags`; `TAG=vX.Y.Z` picks one): builds the .deb and the stripped release binary as `mtgcat-linux-<arch>` into `target/release-assets/<TAG>/`, writes `SHA256SUMS` (and `SHA256SUMS.asc` if a GPG secret key is available; `SIGN=0` skips), then `gh release upload <TAG> ... --clobber` if the release exists, else `gh release create <TAG> ... --title <TAG> --notes-file <CHANGELOG section>` (or `--generate-notes`). Never creates or pushes a tag: the tag must be on origin already (`git push origin <TAG>`). Stops if the tag's version differs from `Cargo.toml`, HEAD is not the tag's commit, tracked files are changed, or the tag on origin points elsewhere (`FORCE=1` goes on anyway). `DRY_RUN=1` builds the assets and prints the gh commands only |
 | `make clean` | Remove build output |
 
 Neither the package nor the repo contains Scryfall data, images or the picture index.

@@ -8,6 +8,11 @@
 - **Packages install the full documentation.** The Debian package (cargo-deb and dpkg-deb paths) and
   `make install-local` now also install `docs/USAGE.md` as `/usr/share/doc/mtgcat/docs/USAGE.md` (the README's relative link works there); `make uninstall`
   removes it.
+- **`make publish`** (new `scripts/publish.sh`): GitHub release for the latest local tag. Builds the .deb and the
+  stripped release binary `mtgcat-linux-<arch>` into `target/release-assets/<TAG>/`, writes `SHA256SUMS`
+  (signed as `SHA256SUMS.asc` when a GPG secret key is available), and creates the release or uploads the assets
+  to it (`--clobber`). Never creates or pushes a tag; stops on a tag/version mismatch, HEAD not at the tag,
+  changed tracked files, or a tag that differs on origin (`FORCE=1` overrides). `DRY_RUN=1` prints the gh commands.
 
 ## 0.0.13 (2026-12-09)
 

@@ -71,7 +71,7 @@ else
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help check-cargo build build-release release test deps install install-local uninstall uninstall-deb deb deb-cargo-deb deb-dpkg-deb clean
+.PHONY: help check-cargo build build-release release publish test deps install install-local uninstall uninstall-deb deb deb-cargo-deb deb-dpkg-deb clean
 
 help: ## Show this help
 	@echo "$(NAME) $(VERSION)"
@@ -222,3 +222,15 @@ release: ## Publish a GitHub release v$(VERSION) with the .deb (tests, deb, tag,
 	  echo "    no CHANGELOG.md section for $(VERSION): --generate-notes"; \
 	  $(if $(DRY_RUN),echo "[dry-run] gh release create $(TAG) $(DEB_FILE) --title \"mtgcat $(TAG)\" --generate-notes",gh release create $(TAG) $(DEB_FILE) --title "mtgcat $(TAG)" --generate-notes); \
 	fi
+
+# ---------------------------------------------------------------------------------------------
+# publish: GitHub release for the latest local tag, with the .deb, the release binary
+# (mtgcat-linux-<arch>), SHA256SUMS and, if a GPG secret key is available, SHA256SUMS.asc.
+# The logic is in scripts/publish.sh. Never creates or pushes a tag.
+#   make publish              publish (tag must be on origin already)
+#   make publish TAG=v0.0.14  a specific tag
+#   make publish DRY_RUN=1    build the assets, print the gh commands instead of running them
+#   FORCE=1                   go on despite version mismatch / HEAD not at the tag / dirty files
+#   SIGN=0                    no signature
+publish: ## GitHub release for the latest local tag (deb, binary, SHA256SUMS); DRY_RUN=1 prints the gh commands
+	@scripts/publish.sh $(if $(DRY_RUN),--dry-run)
