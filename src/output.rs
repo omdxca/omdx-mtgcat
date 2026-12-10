@@ -115,6 +115,9 @@ struct Pending {
 }
 
 /// Price fields that are not folded into the card (the card already has them).
+/// The set fields of a card record (flattened `SetInfo`).
+const SET_KEYS: [&str; 6] = ["set", "collector_number", "set_exact", "set_confidence", "set_candidates", "set_resolved_by"];
+
 const PRICE_DUP_KEYS: &[&str] = &["event", "session", "name", "oracle_id", "scryfall_uri", "ts", "source", "track", "bbox"];
 
 /// An existing json `-o` file: (offset after the last item, or after `[`; has items).
@@ -223,10 +226,40 @@ impl Output {
         Output { format: if json { Format::Jsonl } else { Format::Txt }, file: None, last_card: None, finished: false, verbose_txt: false, stdout_items: 0, json_file: None, csv_cols: Vec::new(), fold: false, pending: Default::default() }
     }
 
+    /// The record as a JSON object, with `scryfall` (a ready-to-paste Scryfall search for the
+    /// printing, `!"Hymn to Tourach" s:fem cn:"38c"`) and `scryfall_url`
+    /// (`https://scryfall.com/card/fem/38c`) added right after the set fields when the record has
+    /// set info (`--set` and a picture match).
+    fn fields_of(r: &Record) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let mut fields = match serde_json::to_value(r)? {
+            serde_json::Value::Object(m) => m,
+            _ => Default::default(),
+        };
+        if let Some(si) = r.set {
+            let extra = [
+                ("scryfall", crate::link::search_query(&r.id.name, &si.set, &si.collector_number)),
+                ("scryfall_url", crate::link::card_url(&si.set, &si.collector_number)),
+            ];
+            // Rebuild in order so the new keys follow the last set field.
+            let last_set = fields.keys().enumerate().filter(|(_, k)| SET_KEYS.contains(&k.as_str())).map(|(i, _)| i).max();
+            let mut out = serde_json::Map::new();
+            for (i, (k, v)) in fields.into_iter().enumerate() {
+                out.insert(k, v);
+                if Some(i) == last_set {
+                    for (ek, ev) in &extra {
+                        out.insert((*ek).to_string(), serde_json::Value::String(ev.clone()));
+                    }
+                }
+            }
+            fields = out;
+        }
+        Ok(fields)
+    }
+
     /// One text (or, for --format json/jsonl, JSON) line of a card event.
     pub fn line(&self, r: &Record) -> String {
         if matches!(self.format, Format::Json | Format::Jsonl) {
-            serde_json::to_string(r).unwrap_or_default()
+            serde_json::to_string(&serde_json::Value::Object(Self::fields_of(r).unwrap_or_default())).unwrap_or_default()
         } else {
             let set = r.set.map_or(String::new(), |s| s.suffix());
             let link = r.scryfall_uri.as_deref().map_or(String::new(), |u| format!(" {u}"));
@@ -246,12 +279,19 @@ impl Output {
                 (Some(p), true) => format!("\n\timage: {p}"),
                 _ => String::new(),
             };
-            return self.write(&format!("{line}{img}\n"), true);
+            // Scryfall search and page of the printing, on their own indented lines (like the
+            // price line), when the record has set info.
+            let scry = match r.set {
+                Some(si) => format!(
+                    "\n\tscryfall: {}\n\tscryfall_url: {}",
+                    crate::link::search_query(&r.id.name, &si.set, &si.collector_number),
+                    crate::link::card_url(&si.set, &si.collector_number)
+                ),
+                None => String::new(),
+            };
+            return self.write(&format!("{line}{scry}{img}\n"), true);
         }
-        let fields = match serde_json::to_value(r)? {
-            serde_json::Value::Object(m) => m,
-            _ => Default::default(),
-        };
+        let fields = Self::fields_of(r)?;
         if self.fold {
             let session = fields.get("session").and_then(|v| v.as_u64()).unwrap_or(0);
             self.pending.push_back(Pending { session, name: r.id.name.clone(), fields, price: None, done: false, since: std::time::Instant::now() });
@@ -497,6 +537,49 @@ mod tests {
         assert_eq!(j["set_exact"], true);
         assert_eq!(j["set_confidence"], "exact");
         assert!(j.get("set_candidates").is_none());
+    }
+
+    #[test]
+    fn scryfall_query_and_url_in_every_format_with_set_info() {
+        let d = tempfile::tempdir().unwrap();
+        let id = CardIdentity { name: "Hymn to Tourach".into(), oracle_id: "x".into(), face: None, set: None };
+        let si = crate::art::SetInfo { set: "fem".into(), collector_number: "38c".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![], set_resolved_by: None };
+        let mut r = Record { event: "card", id: &id, previous: None, score: 0.9, ocr_conf: 0.0, votes: 2, reader: "image", method: "image", inliers: Some(150), runner_up: Some(12), set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, image: None, ts: 1.0 };
+        let q = r#"!"Hymn to Tourach" s:fem cn:"38c""#;
+        let u = "https://scryfall.com/card/fem/38c";
+        // no set info: nothing added
+        let j: serde_json::Value = serde_json::from_str(&Output::plain(true).line(&r)).unwrap();
+        assert!(j.get("scryfall").is_none() && j.get("scryfall_url").is_none());
+        r.set = Some(&si);
+        // json/jsonl: right after the set fields
+        let line = Output::plain(true).line(&r);
+        let j: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(j["scryfall"], q);
+        assert_eq!(j["scryfall_url"], u);
+        let keys: Vec<&String> = j.as_object().unwrap().keys().collect();
+        let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
+        assert_eq!(at("scryfall"), at("set_confidence") + 1, "{line}");
+        assert_eq!(at("scryfall_url"), at("scryfall") + 1, "{line}");
+        for (fmt, ext) in [(Format::Txt, "txt"), (Format::Json, "json"), (Format::Jsonl, "jsonl"), (Format::Yaml, "yaml"), (Format::Csv, "csv"), (Format::Html, "html")] {
+            let p = d.path().join(format!("o.{ext}"));
+            let mut o = Output::new(fmt, Some(&p)).unwrap();
+            o.emit(&r).unwrap();
+            o.finish();
+            let t = std::fs::read_to_string(&p).unwrap();
+            match fmt {
+                Format::Txt => assert!(t.contains(&format!("Hymn to Tourach (fem #38c)\n\tscryfall: {q}\n\tscryfall_url: {u}\n")), "{t}"),
+                Format::Yaml => assert!(t.contains(&format!("  scryfall: {}\n", serde_json::to_string(q).unwrap())) && t.contains(&format!("  scryfall_url: \"{u}\"\n")), "{t}"),
+                Format::Csv => {
+                    let lines: Vec<&str> = t.lines().collect();
+                    let cols: Vec<&str> = lines[0].split(',').collect();
+                    assert_eq!(cols[cols.iter().position(|c| *c == "scryfall_uri").unwrap() + 1..][..2], ["scryfall", "scryfall_url"], "{t}");
+                    assert!(lines[1].contains(&format!("\"{}\"", q.replace('"', "\"\""))), "{t}");
+                    assert!(lines[1].contains(u), "{t}");
+                }
+                Format::Html => assert!(t.contains(&format::html_escape(q)), "{t}"),
+                _ => assert!(t.contains(&serde_json::to_string(q).unwrap()), "{t}"),
+            }
+        }
     }
 
     #[test]

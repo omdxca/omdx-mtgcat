@@ -88,9 +88,68 @@ pub fn search_url(name: &str) -> String {
     format!("{SITE}search?q={}", pct(&format!("!\"{}\"", name.replace('"', "\\\""))))
 }
 
+/// A Scryfall search-syntax string literal: wrapped in double quotes, inner `"` and `\`
+/// backslash-escaped.
+pub fn quoted(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        if c == '"' || c == '\\' {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o.push('"');
+    o
+}
+
+/// The collector number as a `cn:` term, always quoted (`cn:"310"`, `cn:"38c"`): unquoted,
+/// `cn:38c` is read as the number 38 and also matches 38a, 38b and 38d, and `cn:XLN-217` or
+/// `cn:213★` match nothing, while `cn:"..."` is exact.
+pub fn cn_term(collector_number: &str) -> String {
+    format!("cn:{}", quoted(collector_number))
+}
+
+/// "s:fem cn:"38c"" (Scryfall advanced search), with a trailing "?" for a guessed printing.
+pub fn set_terms(set: &str, collector_number: &str, guess: bool) -> String {
+    format!("s:{} {}{}", set.to_ascii_lowercase(), cn_term(collector_number), if guess { "?" } else { "" })
+}
+
+/// A ready-to-paste Scryfall search for one printing:
+/// `!"Hymn to Tourach" s:fem cn:"38c"`.
+pub fn search_query(name: &str, set: &str, collector_number: &str) -> String {
+    format!("!{} {}", quoted(name), set_terms(set, collector_number, false))
+}
+
+/// Page of one printing without the name slug: `https://scryfall.com/card/{set}/{number}`,
+/// both URL-encoded (Scryfall redirects it to the page with the slug).
+pub fn card_url(set: &str, collector_number: &str) -> String {
+    format!("{SITE}card/{}/{}", pct(&set.to_ascii_lowercase()), pct(collector_number))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scryfall_search_syntax() {
+        assert_eq!(search_query("Hymn to Tourach", "fem", "38c"), r#"!"Hymn to Tourach" s:fem cn:"38c""#);
+        assert_eq!(search_query("Strix Serenade", "MH3", "71"), r#"!"Strix Serenade" s:mh3 cn:"71""#);
+        assert_eq!(search_query("Karn Liberated", "plst", "NPH-1"), r#"!"Karn Liberated" s:plst cn:"NPH-1""#);
+        assert_eq!(search_query("Rogue Kavu", "9ed", "213\u{2605}"), format!("!\"Rogue Kavu\" s:9ed cn:\"213{}\"", '\u{2605}'));
+        // names with double quotes: backslash-escaped inside the quoted exact name
+        assert_eq!(quoted("Henzie \"Toolbox\" Torre"), r#""Henzie \"Toolbox\" Torre""#);
+        assert_eq!(set_terms("fem", "38c", true), r#"s:fem cn:"38c"?"#);
+        assert_eq!(set_terms("fem", "38c", false), r#"s:fem cn:"38c""#);
+        assert_eq!(set_terms("mh3", "71", false), r#"s:mh3 cn:"71""#);
+    }
+
+    #[test]
+    fn card_urls_are_encoded() {
+        assert_eq!(card_url("fem", "38c"), "https://scryfall.com/card/fem/38c");
+        assert_eq!(card_url("PLST", "NPH-1"), "https://scryfall.com/card/plst/NPH-1");
+        assert_eq!(card_url("9ed", "213\u{2605}"), "https://scryfall.com/card/9ed/213%E2%98%85");
+    }
 
     #[test]
     fn strips_utm_only() {

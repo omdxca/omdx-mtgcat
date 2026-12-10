@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.17 (2026-12-10)
+
+- **Scryfall search syntax for sets on the preview.** The labels above the cards use Scryfall's
+  advanced-search syntax, with the collector number always quoted: `(s:tmp cn:"310")`, guess
+  `(s:mh3 cn:"71"?)`, unknown `(?)`. The status panel in the bottom-left corner shows the full Scryfall
+  search under the `printed:` (or `guess:`) line, with no prefix, ready to copy:
+  `!"Hymn to Tourach" s:fem cn:"38c"`. A guessed printing gets ` ?` after the query (query text unchanged);
+  no printing found shows `?`. The query is never cut: if it is too wide for the panel it wraps onto a
+  second line, broken after a space. Unquoted `cn:38c` is read as the number 38 and also matches 38a-38d on
+  Scryfall, and `cn:XLN-217` or `cn:213★` match nothing; `cn:"..."` is exact.
+- **Output: `scryfall` and `scryfall_url`.** When a card record has set info (`--set`, picture matches),
+  every format gets `scryfall`, a ready-to-paste search `!"Hymn to Tourach" s:fem cn:"38c"` (double quotes
+  in a name backslash-escaped; a guessed printing still names the best guess), and `scryfall_url`,
+  `https://scryfall.com/card/{set}/{collector_number}` URL-encoded. txt: tab-indented lines under the card;
+  json, jsonl, yaml: right after the set fields; csv: two columns after `scryfall_uri`; html: the set cell
+  links to `scryfall_url` and shows the search on hover. `--link`'s `scryfall_uri` (page with the name slug,
+  or the card's own page) is unchanged.
+
 ## 0.0.15 (2026-12-10)
 
 - **Set on its own line in the preview's status panel.** The bottom-left panel now shows the set of the last

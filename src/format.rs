@@ -65,6 +65,8 @@ pub const CSV_COLUMNS: &[&str] = &[
     "set_confidence",
     "set_candidates",
     "scryfall_uri",
+    "scryfall",
+    "scryfall_url",
     "method",
     "reader",
     "score",
@@ -364,7 +366,15 @@ pub fn html_row(r: &Row) -> String {
             "ambiguous" => " or\u{2026}",
             _ => "",
         };
-        format!("<td{title}>{}{}</td>", html_escape(&set), unsure)
+        // With set info, the set links to the printing's page and shows the Scryfall search on hover.
+        let url = get("scryfall_url");
+        let query = get("scryfall");
+        let title = if query.is_empty() { title } else if title.is_empty() { format!(" title=\"{}\"", html_escape(&query)) } else { format!(" title=\"{} | {}\"", html_escape(&query), &title[8..title.len() - 1]) };
+        if url.starts_with("https://") {
+            format!("<td{title}><a href=\"{}\">{}{}</a></td>", html_escape(&url), html_escape(&set), unsure)
+        } else {
+            format!("<td{title}>{}{}</td>", html_escape(&set), unsure)
+        }
     };
     let price = r.price_text.clone().unwrap_or_default();
     let conf = match (f.get("score"), f.get("method")) {

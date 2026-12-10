@@ -156,18 +156,23 @@ prints prices. Without `--preview` (or `mtgcat mpv|vlc`) it does nothing.
 
 **Set on the labels (v0.0.11).** With picture matching on (`--method image` or `--method both`), the
 preview adds the set and collector number after each card name, in the same forms as the text output:
-`Strix Serenade (mh3 #71)` when the printing is known exactly, `(mh3 #71?)` when the best printing is only
-a guess, and `(?)` when picture matching found no printing for that name. This works whether or not
+Since v0.0.17 the tag uses Scryfall's advanced-search syntax: `Strix Serenade (s:mh3 cn:"71")` when the
+printing is known exactly, `(s:mh3 cn:"71"?)` when the best printing is only a guess, and `(?)` when picture
+matching found no printing for that name (before v0.0.17: `(mh3 #71)`, `(mh3 #71?)`). The collector number
+is always quoted, because unquoted `cn:38c` is read as the number 38 and also matches 38a, 38b and 38d on
+Scryfall, and `cn:NPH-1` or `cn:213★` match nothing, while `cn:"..."` finds exactly that print.
+This works whether or not
 `--set` is given (`--set` only adds the set to the printed output). With `--method text` no set is known,
 so no tag is shown. With `--max-card-count` 2 or more each card's label above it shows it.
 
-**Set in the status panel (v0.0.15).** The status panel in the bottom-left corner shows the set on its own
-line, directly under the `printed:` line (or under the `guess:` line while nothing is printed yet), in the
-same forms without the parentheses: `set: tmp #310` when the printing is known exactly, `set: mh3 #71?`
-when it is only a guess, and `set: ?` when picture matching found no printing. With `--method text` there
-is no set line. With `--max-card-count` 2 or more the panel's `printed:` line is the last card printed, and
-its set line goes under it. The panel grows by one line for it; a line too long for the panel is cut
-with `...`.
+**Scryfall search in the status panel (v0.0.15, v0.0.17).** The status panel in the bottom-left corner shows,
+on its own line directly under the `printed:` line (or under the `guess:` line while nothing is printed yet),
+the full Scryfall search for that printing, with no prefix, ready to copy: `!"Hymn to Tourach" s:fem cn:"38c"`.
+For a guessed printing, ` ?` is added after the query (`!"Strix Serenade" s:mh3 cn:"71" ?`); the query text
+itself is unchanged. When picture matching found no printing the line is `?`. With `--method text` there
+is no such line. With `--max-card-count` 2 or more the panel's `printed:` line is the last card printed, and
+its query goes under it. The query is never cut with `...`: if it is wider than the panel it wraps onto a
+second line, broken after a space (the space stays at the end of the first line), and the panel grows for it.
 
 **Long names (v0.0.11).** When a label would run past the right edge of the preview (or, with several
 cards, into the next card's label to the right), the card name is cut with `...` so the set and the price
@@ -402,6 +407,27 @@ printings and scans as the index images, so the numbers are optimistic):
 On 108 of Ryan's saved scans (540-680 px), 31 ambiguous sets gave 1 settled (Deafening Silence, the
 white-bordered mb2 printing over eld). Most remaining ambiguity is between printings that look the
 same at this resolution (reprints with the same frame, The List).
+
+### Scryfall search and page of the printing (`scryfall`, `scryfall_url`, v0.0.17)
+
+When a card record has set info (`--set`, picture matches only), every output format also gets:
+
+- `scryfall`: a ready-to-paste Scryfall search for that printing, `!"Hymn to Tourach" s:fem cn:"38c"`:
+  the exact card name in double quotes (`!`), the set (`s:`) and the collector number (`cn:`, always
+  quoted). A double quote inside a name is backslash-escaped. For a guessed printing
+  (`set_confidence` ambiguous or unknown) it still names the best guess.
+- `scryfall_url`: the printing's page, `https://scryfall.com/card/{set}/{collector_number}`, URL-encoded
+  (for example `https://scryfall.com/card/9ed/213%E2%98%85`); Scryfall redirects it to the page with the
+  name slug.
+
+In txt they are tab-indented lines under the card, like the price line; json, jsonl and yaml get the two
+fields right after the set fields; csv gets two columns after `scryfall_uri`; in html the set cell links
+to `scryfall_url` and shows the search as its hover title.
+
+`--link` is separate: it adds `scryfall_uri`, the printing's page with the name slug
+(`https://scryfall.com/card/mh3/71/strix-serenade`) for a picture match, or the card's own page for a title
+read. `scryfall_url` is the same page without the slug and appears only with set info, so the two do not
+replace each other.
 
 ### Scryfall link (`--link`, off by default, v0.0.3)
 

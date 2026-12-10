@@ -215,25 +215,51 @@ fn fit(s: &str, max_chars: usize) -> String {
 /// list every printing). `None` (picture matching found no printing) gives " (?)".
 pub fn set_tag(set: Option<&crate::art::SetInfo>) -> String {
     match set {
-        Some(s) if s.set_confidence == "exact" => format!(" ({} #{})", s.set, s.collector_number),
-        Some(s) => format!(" ({} #{}?)", s.set, s.collector_number),
+        Some(s) => format!(" ({})", crate::link::set_terms(&s.set, &s.collector_number, s.set_confidence != "exact")),
         None => " (?)".to_string(),
     }
 }
 
-/// The status panel's own set line, under the `printed:` (or `guess:`) line: "set: tmp #310" when
-/// the printing is known exactly, "set: mh3 #71?" when it is a guess, "set: ?" when picture
-/// matching found no printing. `tag` is the set tag from `set_tag` (" (tmp #310)", " (mh3 #71?)",
-/// " (?)"); an empty tag (picture matching off, `--method text`) gives None, so no set line.
-/// Cut with "..." when longer than `max_chars`.
-pub fn set_line(tag: &str, max_chars: usize) -> Option<String> {
+/// The status panel's own line(s) under the `printed:` (or `guess:`) line: the full Scryfall
+/// search for that printing, ready to copy, `!"Hymn to Tourach" s:fem cn:"38c"`, with no prefix.
+/// `tag` is the set tag from `set_tag` (" (s:fem cn:"38c")", " (s:mh3 cn:"71"?)", " (?)"); an empty
+/// tag (picture matching off, `--method text`) gives no line. A guessed printing gets " ?" after
+/// the query (the query text itself is unchanged); no printing found gives "?".
+/// Never cut: a query wider than `max_chars` is wrapped onto more lines, broken after a space
+/// (the space stays at the end of the line, so the lines joined give the query back).
+pub fn query_lines(name: &str, tag: &str, max_chars: usize) -> Vec<String> {
     let inner = tag.trim();
     let inner = inner.strip_prefix('(').unwrap_or(inner);
     let inner = inner.strip_suffix(')').unwrap_or(inner).trim();
     if inner.is_empty() {
-        return None;
+        return Vec::new();
     }
-    Some(fit_name("set: ", inner, "", max_chars))
+    if inner == "?" {
+        return vec!["?".to_string()];
+    }
+    let (terms, guess) = match inner.strip_suffix('?') {
+        Some(t) => (t.trim_end(), true),
+        None => (inner, false),
+    };
+    let q = format!("!{} {terms}{}", crate::link::quoted(name), if guess { " ?" } else { "" });
+    wrap_keep_spaces(&q, max_chars.max(1))
+}
+
+/// Split `s` into lines of at most `max_chars` characters, breaking after a space when there is
+/// one; a single word longer than a line is broken at `max_chars`.
+pub fn wrap_keep_spaces(s: &str, max_chars: usize) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    while chars.len() - start > max_chars {
+        let end = start + max_chars;
+        // last space within (start, end] followed by more text
+        let brk = (start + 1..=end).rev().find(|&i| chars[i - 1] == ' ' && i < chars.len()).unwrap_or(end);
+        out.push(chars[start..brk].iter().collect());
+        start = brk;
+    }
+    out.push(chars[start..].iter().collect());
+    out
 }
 
 /// Cut `name` with "..." so that `prefix + name + suffix` is at most `max_chars` characters of the
@@ -297,14 +323,14 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
         lines.push((fit_name("guess: ", name, &format!(" x{votes}"), max_chars), Rgb([255, 255, 255])));
         // Before the card is printed, its set goes under the guess.
         if ov.last_printed.is_none() {
-            if let Some(l) = set_line(&ov.guess_set, max_chars) {
+            for l in query_lines(name, &ov.guess_set, max_chars) {
                 lines.push((l, Rgb([255, 255, 255])));
             }
         }
     }
     if let Some(name) = &ov.last_printed {
         lines.push((fit_name("printed: ", name, "", max_chars), Rgb([120, 255, 160])));
-        if let Some(l) = set_line(&ov.printed_set, max_chars) {
+        for l in query_lines(name, &ov.printed_set, max_chars) {
             lines.push((l, Rgb([120, 255, 160])));
         }
     }
@@ -561,9 +587,9 @@ mod tests {
     /// (not yet printed), unknown, two cards, long name; at --preview-width 960 and 1920.
     #[test]
     fn panel_set_pngs() {
-        let Ok(tag) = std::env::var("MTGCAT_PANEL_SET_PNG") else { return };
+        let Ok(tag) = std::env::var("MTGCAT_PANEL_SCRY_PNG") else { return };
         let root = std::env::var("MTGCAT_SAMPLES_ROOT").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
-        let dir = std::env::var("MTGCAT_PANEL_SET_DIR").unwrap_or_else(|_| format!("{}/scratch/overlay-set", env!("CARGO_MANIFEST_DIR")));
+        let dir = std::env::var("MTGCAT_PANEL_SET_DIR").unwrap_or_else(|_| format!("{}/scratch/overlay-scryfall", env!("CARGO_MANIFEST_DIR")));
         std::fs::create_dir_all(&dir).unwrap();
         let single = |w: u32| {
             let img = image::open(format!("{root}/samples/multi/side2.jpg")).unwrap().to_rgb8();
@@ -586,11 +612,11 @@ mod tests {
             let one = q(w, 425.0, 213.0, 933.0, 912.0);
             let cases: Vec<(&str, RgbImage, Overlay)> = vec![
                 ("single-settled", single(w), Overlay {
-                    quad: Some(one), state: PState::Confident, last_printed: Some("Static Orb".into()), printed_set: " (tmp #310)".into(),
+                    quad: Some(one), state: PState::Confident, last_printed: Some("Hymn to Tourach".into()), printed_set: " (s:fem cn:\"38c\")".into(),
                     focus: Some("focus 135 (locked) sharp 84".into()), unique_count: Some(1), ..Default::default()
                 }),
                 ("single-guess", single(w), Overlay {
-                    quad: Some(one), state: PState::Reading, guess: Some(("Strix Serenade".into(), 2)), guess_set: " (mh3 #71?)".into(),
+                    quad: Some(one), state: PState::Reading, guess: Some(("Strix Serenade".into(), 2)), guess_set: " (s:mh3 cn:\"71\"?)".into(),
                     focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default()
                 }),
                 ("single-unknown", single(w), Overlay {
@@ -599,16 +625,16 @@ mod tests {
                 }),
                 ("two-cards", multi(w), Overlay {
                     cards: vec![
-                        mark(w, 1, (73.0, 217.0, 455.0, 684.0), Some("Path to Exile"), None, " (con #12)"),
+                        mark(w, 1, (73.0, 217.0, 455.0, 684.0), Some("Path to Exile"), None, " (s:con cn:\"12\")"),
                         mark(w, 2, (567.0, 231.0, 902.0, 700.0), None, Some(("Lightning Bolt", 1)), " (msc #806?)"),
                     ],
-                    last_printed: Some("Path to Exile".into()), printed_set: " (con #12)".into(),
+                    last_printed: Some("Path to Exile".into()), printed_set: " (s:con cn:\"12\")".into(),
                     focus: Some("focus 135 (locked) sharp 84".into()), unique_count: Some(1), ..Default::default()
                 }),
                 ("long-name", single(w), Overlay {
                     quad: Some(one), state: PState::Confident,
-                    guess: Some(("Asmoranomardicadaistinaculdacar".into(), 2)), guess_set: " (mh3 #71?)".into(),
-                    last_printed: Some("Asmoranomardicadaistinaculdacar".into()), printed_set: " (mh3 #71)".into(),
+                    guess: Some(("Asmoranomardicadaistinaculdacar".into(), 2)), guess_set: " (s:mh3 cn:\"71\"?)".into(),
+                    last_printed: Some("Asmoranomardicadaistinaculdacar".into()), printed_set: " (s:mh3 cn:\"71\")".into(),
                     price: Some("Asmoranomardicadaistinaculdacar: $12.34 (foil $20.00)".into()),
                     focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default()
                 }),
@@ -621,21 +647,38 @@ mod tests {
     }
 
     #[test]
-    fn set_line_forms() {
-        assert_eq!(set_line(" (tmp #310)", 58).as_deref(), Some("set: tmp #310"));
-        assert_eq!(set_line(" (mh3 #71?)", 58).as_deref(), Some("set: mh3 #71?"));
-        assert_eq!(set_line(" (?)", 58).as_deref(), Some("set: ?"));
-        assert_eq!(set_line("", 58), None);
+    fn panel_query_lines() {
+        assert_eq!(query_lines("Hymn to Tourach", " (s:fem cn:\"38c\")", 58), vec!["!\"Hymn to Tourach\" s:fem cn:\"38c\""]);
+        assert_eq!(query_lines("Strix Serenade", " (s:mh3 cn:\"71\")", 58), vec!["!\"Strix Serenade\" s:mh3 cn:\"71\""]);
+        // a guess: " ?" after the query, query text unchanged
+        assert_eq!(query_lines("Strix Serenade", " (s:mh3 cn:\"71\"?)", 58), vec!["!\"Strix Serenade\" s:mh3 cn:\"71\" ?"]);
+        // no printing / picture matching off
+        assert_eq!(query_lines("Thoughtseize", " (?)", 58), vec!["?"]);
+        assert!(query_lines("Thoughtseize", "", 58).is_empty());
+        // too wide: wrapped after a space, nothing lost
+        let q = "!\"Hymn to Tourach\" s:fem cn:\"38c\"";
+        let w = query_lines("Hymn to Tourach", " (s:fem cn:\"38c\")", 20);
+        assert!(w.len() > 1);
+        assert!(w.iter().all(|l| l.chars().count() <= 20), "{w:?}");
+        assert_eq!(w.concat(), q);
+        let long = "Okiri, Otiba, Otelino, Okaya, Okinec, Zareth, Cathar's Voice";
+        let w = query_lines(long, " (s:plst cn:\"XLN-217\")", 58);
+        assert_eq!(w.concat(), format!("!\"{long}\" s:plst cn:\"XLN-217\""));
+        assert!(w.iter().all(|l| l.chars().count() <= 58));
+        // a word longer than the line is broken, still nothing lost
+        let w = wrap_keep_spaces("abcdefghijklmnopqrstuvwxyz", 10);
+        assert_eq!(w, vec!["abcdefghij", "klmnopqrst", "uvwxyz"]);
     }
 
     #[test]
     fn set_tags_known_ambiguous_and_none() {
-        assert_eq!(set_tag(Some(&si("mh3", "71", "exact"))), " (mh3 #71)");
-        assert_eq!(set_tag(Some(&si("mh3", "71", "ambiguous"))), " (mh3 #71?)");
-        assert_eq!(set_tag(Some(&si("mh3", "71", "unknown"))), " (mh3 #71?)");
+        assert_eq!(set_tag(Some(&si("mh3", "71", "exact"))), " (s:mh3 cn:\"71\")");
+        assert_eq!(set_tag(Some(&si("mh3", "71", "ambiguous"))), " (s:mh3 cn:\"71\"?)");
+        assert_eq!(set_tag(Some(&si("mh3", "71", "unknown"))), " (s:mh3 cn:\"71\"?)");
+        assert_eq!(set_tag(Some(&si("fem", "38c", "exact"))), " (s:fem cn:\"38c\")");
         assert_eq!(set_tag(None), " (?)");
-        let c = CardMark { track: 2, quad: quad(), state: PState::Confident, rot180: false, name: Some("Strix Serenade".into()), guess: None, price: None, set_tag: " (mh3 #71)".into(), reason: String::new() };
-        assert_eq!(c.label(), "#2 Strix Serenade (mh3 #71)");
+        let c = CardMark { track: 2, quad: quad(), state: PState::Confident, rot180: false, name: Some("Strix Serenade".into()), guess: None, price: None, set_tag: " (s:mh3 cn:\"71\")".into(), reason: String::new() };
+        assert_eq!(c.label(), "#2 Strix Serenade (s:mh3 cn:\"71\")");
     }
 
     #[test]
