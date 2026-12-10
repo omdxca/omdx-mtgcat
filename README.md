@@ -63,6 +63,18 @@ mtgcat mpv --preview-width 1920  # larger preview (default 960), e.g. for a demo
 
 Full documentation: [docs/USAGE.md](docs/USAGE.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
+## Contributing and bug reports
+
+- **Bugs:** open an issue at https://github.com/omdxca/omdx-mtgcat/issues with `mtgcat --version`, your OS, the camera,
+  the command you ran and its output, and if possible the saved scan of the card from `~/.local/share/mtgcat/scans/`.
+- **Contributions:** fork the repo, make your change on a branch, run `cargo test` (or `make test`) and open a pull
+  request against `main`. New files need the AGPL SPDX header (`SPDX-License-Identifier: AGPL-3.0-only`);
+  contributions are licensed under AGPL-3.0-only.
+
+## Author
+
+Made by Ryan Warren · [omdx.ca](https://omdx.ca) · [LinkedIn](https://www.linkedin.com/in/ryan-w-94819052/)
+
 ## License
 
 GNU Affero General Public License v3.0 only (`AGPL-3.0-only`); see [LICENSE](LICENSE) and [NOTICE](NOTICE).
