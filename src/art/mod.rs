@@ -128,29 +128,38 @@ impl SetInfo {
     }
 }
 
-/// Prints whose inliers are at least this share of the best print's count are
-/// too close to tell apart.
+/// Prints whose inliers are at least this share of the best print's count come right after it
+/// in `set_candidates` (the picture could not tell them apart at all).
 pub const SET_CLOSE: f32 = 0.85;
 
-/// Set and collector number of the best match, with the printings that
-/// share its art when they cannot be told apart.
+/// Set and collector number of the best match, with every other printing that shares its art.
+///
+/// Inlier counts do not tell same-art printings apart reliably, even when their frames differ:
+/// a Karn Liberated from Modern Masters 2015 (2015 frame) matched New Phyrexia's (2003 frame) and
+/// The List's with more inliers than its own image, and mm2 fell out of the candidates, so the
+/// collector line could not settle it. So all same-art printings stay candidates (best first:
+/// the close ones by inliers, then the other matched ones, then the rest) and the set is exact only
+/// when no other printing has this art, or after `settle` has chosen one from the card itself.
 pub fn set_info_of(cards: &[ArtCard], labels: &std::collections::HashSet<String>, m: &ArtMatch) -> Option<SetInfo> {
+    let _ = labels;
     let best = m.best()?;
     let card = &cards[best.idx];
     let mut cands: Vec<String> = vec![card.print_label()];
     if !card.illustration_id.is_empty() {
-        for c in &m.candidates[1..] {
-            let o = &cards[c.idx];
-            if o.illustration_id == card.illustration_id && c.inliers as f32 >= SET_CLOSE * best.inliers as f32 && !cands.contains(&o.print_label()) {
-                cands.push(o.print_label());
+        let same: Vec<&Candidate> = m.candidates[1..].iter().filter(|c| cards[c.idx].illustration_id == card.illustration_id).collect();
+        for close in [true, false] {
+            for c in &same {
+                let l = cards[c.idx].print_label();
+                if (c.inliers as f32 >= SET_CLOSE * best.inliers as f32) == close && !cands.contains(&l) {
+                    cands.push(l);
+                }
             }
         }
     }
-    // Printings with this art that are not in the index at all (a unique_artwork
-    // index holds one per artwork) are just as likely.
+    // Every other printing with this art, whether the index has an image for it or not.
     if let Some(p) = &card.prints {
         for l in p {
-            if !labels.contains(l) && !cands.contains(l) {
+            if !cands.contains(l) {
                 cands.push(l.clone());
             }
         }
@@ -308,7 +317,27 @@ mod tests {
         let close = set_info_of(&cards, &labels, &m(&[(0, 100), (1, 90)])).unwrap();
         assert_eq!(close.set_candidates, vec!["mh3 #71", "sld #5"]);
         let apart = set_info_of(&cards, &labels, &m(&[(0, 100), (1, 40)])).unwrap();
-        assert_eq!((apart.set_confidence, apart.set_exact), ("exact", true), "the frames told them apart");
+        assert_eq!((apart.set_confidence, apart.set_candidates.clone()), ("ambiguous", vec!["mh3 #71".to_string(), "sld #5".to_string()]), "fewer inliers do not rule a same-art printing out");
+        let unmatched = set_info_of(&cards, &labels, &m(&[(0, 100)])).unwrap();
+        assert_eq!(unmatched.set_candidates, vec!["mh3 #71", "sld #5"], "nor does missing from the matched candidates");
+    }
+
+    #[test]
+    fn karn_liberated_mm2_stays_a_candidate() {
+        // Ryan's MM2 Karn (2015 frame) matched nph and plst (2003 frame) better than its own image,
+        // and 2xm, uma and puma were not matched at all: all six are candidates, close ones first.
+        let all = ["nph #1", "plst #NPH-1", "mm2 #4", "2xm #1", "uma #5", "puma #U2"];
+        let cards: Vec<ArtCard> = all
+            .iter()
+            .map(|l| {
+                let (set, n) = l.split_once(" #").unwrap();
+                print(set, n, "K", Some(all.iter().filter(|o| *o != l).copied().collect()))
+            })
+            .collect();
+        let labels = cards.iter().map(|c| c.print_label()).collect();
+        let s = set_info_of(&cards, &labels, &m(&[(0, 120), (1, 110), (2, 80)])).unwrap();
+        assert_eq!(s.set_confidence, "ambiguous");
+        assert_eq!(s.set_candidates, vec!["nph #1", "plst #NPH-1", "mm2 #4", "2xm #1", "uma #5", "puma #U2"]);
     }
 
     #[test]

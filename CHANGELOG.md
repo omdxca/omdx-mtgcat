@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.0.18 (2026-12-10)
+
+- **All printings that share the art are candidates, so the collector line can settle them.** `--set`
+  used to drop a same-art printing from `set_candidates` when its picture match had fewer than 85% of the
+  best match's inliers, and called the set `exact` if none was left. That is unreliable: Ryan's Karn
+  Liberated from Modern Masters 2015 (MM2 #4, 2015 frame) matched New Phyrexia's (2003 frame) and The
+  List's images better than its own, mm2 fell out, and the preview showed `nph #1?` for a card whose
+  collector line says `004/249 M MM2 - EN`. Now every other printing with the same illustration is a
+  candidate (the close matches first, then the other matched ones, then those the index does not hold),
+  and a set is `exact` only when no other printing has the art, or after settling. As a result, results the
+  index used to call `exact` by frame differences are `ambiguous` unless they settle.
+- **Collector line, more robust.** The card image read for it now reaches 8% past the detected outline on
+  every side, and when the usual boxes read nothing a taller band over the bottom left is tried (strict: a
+  number only with its set size such as `004/249`, or a set code before `EN`). This reads cards whose
+  outline stops short of the bottom edge or runs past it (a black-bordered card on a dark table, the
+  case that failed on the Karn). A set code that matches no candidate (MM2 read as `M2`) no longer hides
+  the number read with its set size. New guards against wrong picks, found on synthetic frames: a lone
+  number needs to be 3 digits (`S2`, `7` in the copyright-line noise were read as numbers), is ignored when
+  another candidate's number is one digit away (234 read as 254), and the right box's number counts only
+  with its set size (`75/165` read as `165`).
+- **Debugging.** With `-vv --debug-dir` the card image given to the collector line is saved as
+  `NNNNN-settle-card.png` and its outline is logged; `MTGCAT_DEBUG_COLLECTOR=1` logs the OCR text.
+- Measured on stills of the Karn (C920, 2304x1536 and 1920x1080, 30 frames each, camera not moved):
+  single frames settled 3 and 1 of 30 on 0.0.14 and 30 and 14 now (28 of 29 at 1080p when the 700 px gate
+  is lowered; the gate stays at 700). No wrong sets on any of the synthetic or real-scan runs at the
+  default gate.
+
 ## 0.0.17 (2026-12-10)
 
 - **Scryfall search syntax for sets on the preview.** The labels above the cards use Scryfall's

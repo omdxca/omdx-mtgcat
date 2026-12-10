@@ -115,15 +115,18 @@ pub fn parse_collector(text: &str) -> CollectorRead {
                 r.set = Some(code.to_lowercase());
             }
         }
-        // Number alone on its line ("071", "0071 R", "206 U", "R 0071"): up to 3 digits, or 4
-        // with a leading zero, so years in the copyright line are not taken for numbers.
+        // Number alone on its line ("071", "0071 R", "206 U", "R 0071"): 3 digits (cards with a
+        // lone number print it zero-padded; a lone "2" or "7" is noise from the copyright line),
+        // or 4 with a leading zero, so years in the copyright line are not taken for numbers.
         if r.number.is_none() {
             // "C0268" (rarity run into the number, 2023+ frames)
             for t in toks {
                 let mut ch = t.chars();
                 if let Some(first) = ch.next() {
                     let rest: String = ch.collect();
-                    if "CURMLST".contains(first) && digits_only(&rest) && (rest.len() <= 3 || (rest.len() == 4 && rest.starts_with('0'))) {
+                    // four digits only: "S2" in the copyright line noise of a 2015 card was read as
+                    // number 2 and chose a wrong printing
+                    if "CURMLST".contains(first) && digits_only(&rest) && rest.len() == 4 {
                         if let Ok(n) = rest.parse::<u32>() {
                             if n > 0 && toks.len() <= 2 {
                                 r.number = Some(n);
@@ -135,7 +138,7 @@ pub fn parse_collector(text: &str) -> CollectorRead {
             }
         }
         if r.number.is_none() {
-            let nums: Vec<&String> = toks.iter().filter(|t| digits_only(t) && (t.len() <= 3 || (t.len() == 4 && t.starts_with('0')))).collect();
+            let nums: Vec<&String> = toks.iter().filter(|t| digits_only(t) && (t.len() == 3 || (t.len() == 4 && t.starts_with('0')))).collect();
             let rest_ok = toks.iter().all(|t| digits_only(t) || (t.len() == 1 && t.chars().all(|c| c.is_ascii_alphabetic())));
             if nums.len() == 1 && rest_ok {
                 if let Ok(n) = nums[0].parse::<u32>() {
@@ -196,6 +199,12 @@ pub fn same_code(read: &str, printed: &str) -> bool {
     read.len() == printed.len() && read.to_uppercase().chars().zip(printed.to_uppercase().chars()).all(|(a, b)| fold(a) == fold(b))
 }
 
+/// The numbers, zero-padded to three digits or more, differ in exactly one digit.
+fn one_digit_apart(a: u32, b: u32) -> bool {
+    let (a, b) = (format!("{a:03}"), format!("{b:03}"));
+    a.len() == b.len() && a.chars().zip(b.chars()).filter(|(x, y)| x != y).count() == 1
+}
+
 /// Which candidates the read allows: each read part (number, set code) must agree, and at least
 /// one part must have been read. None when the read says nothing.
 pub fn collector_allows(read: &CollectorRead, labels: &[String]) -> Option<Vec<bool>> {
@@ -212,12 +221,26 @@ pub fn collector_allows(read: &CollectorRead, labels: &[String]) -> Option<Vec<b
     if read.is_empty() && run_in.is_empty() {
         return None;
     }
+    // A set code that is no candidate's ("M2", "M2Z" for MM2 in camera frames) was misread: a
+    // number read with its set size ("004/249") still counts on its own.
+    if read.set.is_some() && read.total.is_some() && !labels.iter().any(|l| same_code(read.set.as_deref().unwrap_or(""), &printed_identity(l).0)) {
+        let number_only = CollectorRead { set: None, tokens: Vec::new(), ..read.clone() };
+        return collector_allows(&number_only, labels);
+    }
+    // A number read alone (no set size, no set code) is easily one digit off ("254" for 234 on an
+    // Arcane Signet with 34 candidates): it does not count when another candidate's number is one
+    // digit away from it.
+    let lone = read.total.is_none() && read.set.is_none() && run_in.is_empty();
+    let number = read.number.filter(|&n| !lone || !labels.iter().filter_map(|l| printed_identity(l).1).any(|m| one_digit_apart(n, m)));
+    if number.is_none() && read.set.is_none() && run_in.is_empty() {
+        return None;
+    }
     Some(
         labels
             .iter()
             .map(|l| {
                 let (code, num) = printed_identity(l);
-                let num_ok = read.number.map_or(true, |n| num == Some(n));
+                let num_ok = number.map_or(true, |n| num == Some(n));
                 let set_ok = match read.set.as_deref() {
                     Some(s) => same_code(s, &code),
                     None => run_in.is_empty() || run_in.contains(&code),
@@ -421,33 +444,94 @@ impl Group {
 /// bottom left (2014+ frames) and bottom right (end of the copyright line, 2003-2014 frames).
 pub const COLLECTOR_BOXES: [(f32, f32, f32, f32); 2] = [(0.03, 0.935, 0.47, 0.995), (0.55, 0.935, 0.97, 0.99)];
 
-/// Read the collector line regions of an upright card image (any size; larger is better).
-pub fn read_collector(card: &RgbImage) -> CollectorRead {
-    let mut text = String::new();
-    for b in COLLECTOR_BOXES {
-        let crop = crate::vision::warp::crop_frac(card, b);
-        let g = imageops::grayscale(&crop);
-        let scale = (160.0 / g.height().max(1) as f32).clamp(1.0, 8.0);
-        let mut g = imageops::resize(&g, (g.width() as f32 * scale) as u32, (g.height() as f32 * scale) as u32, imageops::FilterType::CatmullRom);
-        // dark text on light, stretched
-        let mean = g.pixels().map(|p| p[0] as u64).sum::<u64>() / (g.width() as u64 * g.height() as u64).max(1);
-        if mean < 128 {
-            imageops::invert(&mut g);
-        }
-        let mut v: Vec<u8> = g.pixels().map(|p| p[0]).collect();
-        v.sort_unstable();
-        let (lo, hi) = (v[v.len() / 50] as f32, v[v.len() - 1 - v.len() / 50] as f32);
-        if hi - lo > 10.0 {
-            for p in g.pixels_mut() {
-                p[0] = (((p[0] as f32 - lo) / (hi - lo)).clamp(0.0, 1.0) * 255.0) as u8;
-            }
-        }
-        if let Ok(t) = crate::read::tesseract::read_with(&g, 6, Some("0123456789/ABCDEFGHIJKLMNOPQRSTUVWXYZ-*.")) {
-            text.push_str(&t);
-            text.push('\n');
+/// A taller band over the bottom left, in card fractions, read when the boxes above say nothing.
+/// The card outline is sometimes off at the bottom: on a black-bordered card in front of a dark
+/// table it can follow the inner frame and stop short of the collector line, or run past the card
+/// (Ryan's MM2 Karn). The band reaches below the card for that; only the strict parts of what it
+/// reads are used ([`strict_band_read`]).
+pub const COLLECTOR_BAND: (f32, f32, f32, f32) = (-0.02, 0.86, 0.50, 1.07);
+
+/// How far the card image given to [`read_collector`] reaches beyond the card outline on each
+/// side, as a fraction of the card's width and height (so the band can look past the outline).
+pub const COLLECTOR_PAD: f32 = 0.08;
+
+/// Card fractions to fractions of an image padded by `pad` on each side.
+fn padded(b: (f32, f32, f32, f32), pad: f32) -> (f32, f32, f32, f32) {
+    let f = |v: f32| ((v + pad) / (1.0 + 2.0 * pad)).clamp(0.0, 1.0);
+    (f(b.0), f(b.1), f(b.2), f(b.3))
+}
+
+/// OCR one region of the card: grey, scaled so a box of `COLLECTOR_BOXES`' height is 160 px,
+/// dark text on light, stretched.
+fn ocr_region(card: &RgbImage, b: (f32, f32, f32, f32), pad: f32) -> Option<String> {
+    let target = 160.0 * (b.3 - b.1) / 0.06;
+    let crop = crate::vision::warp::crop_frac(card, padded(b, pad));
+    let g = imageops::grayscale(&crop);
+    let scale = (target / g.height().max(1) as f32).clamp(1.0, 8.0);
+    let mut g = imageops::resize(&g, (g.width() as f32 * scale) as u32, (g.height() as f32 * scale) as u32, imageops::FilterType::CatmullRom);
+    let mean = g.pixels().map(|p| p[0] as u64).sum::<u64>() / (g.width() as u64 * g.height() as u64).max(1);
+    if mean < 128 {
+        imageops::invert(&mut g);
+    }
+    let mut v: Vec<u8> = g.pixels().map(|p| p[0]).collect();
+    v.sort_unstable();
+    let (lo, hi) = (v[v.len() / 50] as f32, v[v.len() - 1 - v.len() / 50] as f32);
+    if hi - lo > 10.0 {
+        for p in g.pixels_mut() {
+            p[0] = (((p[0] as f32 - lo) / (hi - lo)).clamp(0.0, 1.0) * 255.0) as u8;
         }
     }
-    parse_collector(&text)
+    crate::read::tesseract::read_with(&g, 6, Some("0123456789/ABCDEFGHIJKLMNOPQRSTUVWXYZ-*.")).ok()
+}
+
+/// The left box's read with what the right box (the end of the 2003-2014 copyright line) adds. The
+/// right box's number counts only with its set size: there "165" alone is the set size of
+/// "75/165" (a Fifth Dawn card was taken for fdc #165).
+pub fn merge_reads(left: CollectorRead, right: CollectorRead) -> CollectorRead {
+    let right = strict_band_read(right);
+    let mut r = left;
+    if r.number.is_none() && right.number.is_some() {
+        r.number = right.number;
+        r.total = right.total;
+        r.rarity = right.rarity;
+    }
+    if r.set.is_none() {
+        r.set = right.set;
+    }
+    r
+}
+
+/// The strict parts of a read from [`COLLECTOR_BAND`]: the number only when its set size was read
+/// with it ("004/249"; a lone digit there may be a loyalty or rules-text mark), and the set code
+/// (it is only taken right before a language code anyway).
+pub fn strict_band_read(r: CollectorRead) -> CollectorRead {
+    let keep_number = r.total.is_some();
+    CollectorRead { number: r.number.filter(|_| keep_number), total: r.total, rarity: r.rarity.filter(|_| keep_number), set: r.set, tokens: Vec::new() }
+}
+
+/// Read the collector line regions of an upright card image (any size; larger is better) that
+/// reaches `pad` (a fraction of the card's size, e.g. [`COLLECTOR_PAD`]) beyond the card outline on
+/// each side.
+pub fn read_collector(card: &RgbImage, pad: f32) -> CollectorRead {
+    let [left, right] = COLLECTOR_BOXES.map(|b| ocr_region(card, b, pad).unwrap_or_default());
+    let text = format!("{left}\n{right}\n");
+    let r = merge_reads(parse_collector(&left), parse_collector(&right));
+    if std::env::var_os("MTGCAT_DEBUG_COLLECTOR").is_some() {
+        eprintln!("mtgcat:   collector boxes {text:?} -> {r:?}");
+    }
+    if !r.is_empty() {
+        return r;
+    }
+    match ocr_region(card, COLLECTOR_BAND, pad) {
+        Some(t) => {
+            let b = strict_band_read(parse_collector(&t));
+            if std::env::var_os("MTGCAT_DEBUG_COLLECTOR").is_some() {
+                eprintln!("mtgcat:   collector band {t:?} -> {b:?}");
+            }
+            b
+        }
+        None => r,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -511,13 +595,14 @@ impl Settler {
         Some(g)
     }
 
-    /// Settle `labels` for this upright card. `ocr`: the card is large enough in the frame for the
-    /// collector line (see [`MIN_CARD_PX_FOR_OCR`]); `hires` is the card at its frame size for that.
+    /// Settle `labels` for this upright card. `hires`: the card at its frame size, padded by
+    /// [`COLLECTOR_PAD`] on each side, when it is large enough for the collector line (see
+    /// [`MIN_CARD_PX_FOR_OCR`]).
     pub fn settle(&mut self, labels: &[String], cards: &[ArtCard], card: &RgbImage, hires: Option<&RgbImage>) -> Option<Settled> {
         if labels.len() < 2 {
             return None;
         }
-        let collector = hires.map(read_collector).and_then(|r| collector_allows(&r, labels));
+        let collector = hires.map(|h| read_collector(h, COLLECTOR_PAD)).and_then(|r| collector_allows(&r, labels));
         let marks = if labels.len() <= MAX_CANDIDATES { self.group(labels, cards).map(|g| g.ruled_out(card)) } else { None };
         choose(labels, collector.as_deref(), marks.as_deref().unwrap_or(&[]))
     }
@@ -573,6 +658,44 @@ mod tests {
     }
 
     #[test]
+    fn collector_noise_is_not_a_number() {
+        // what the boxes read on frames of Ryan's MM2 Karn (camera at 2304x1536, outline too tall)
+        assert_eq!(parse_collector("S2* *-20\nMS\n\nW2\n2 -\n\n").number, None);
+        assert_eq!(parse_collector("*-\nP S 7\n\n* --2\n. 2\n* -\n\n").number, None);
+        assert_eq!(parse_collector("C0268\n").number, Some(268));
+    }
+
+    #[test]
+    fn collector_right_box_needs_the_set_size() {
+        // a 2003-frame Fifth Dawn card: the right box read only "165", the set size of "75/165"
+        let r = merge_reads(parse_collector("FO\n* Y9DVOAWOBG\n"), parse_collector("165\n"));
+        assert_eq!(r.number, None);
+        let r = merge_reads(parse_collector("FO\n"), parse_collector("TM & 2004 WIZARDS 75/165\n"));
+        assert_eq!((r.number, r.total), (Some(75), Some(165)));
+        let r = merge_reads(parse_collector("071/261 R\nMH3 EN\n"), parse_collector("5\n"));
+        assert_eq!((r.number, r.set.as_deref()), (Some(71), Some("mh3")));
+    }
+
+    #[test]
+    fn collector_band_is_strict() {
+        // what the band read on Ryan's MM2 Karn, whose outline ran past the card's bottom edge
+        let r = strict_band_read(parse_collector("S-.\n004/240\n-2-ONLC\n"));
+        assert_eq!((r.number, r.set.as_deref()), (Some(4), None));
+        let a = collector_allows(&r, &l(&["nph #1", "plst #NPH-1", "mm2 #4", "2xm #1", "uma #5", "puma #U2"])).unwrap();
+        assert_eq!(a, vec![false, false, true, false, false, false]);
+        // a lone number in the band is not trusted
+        assert!(strict_band_read(parse_collector("2\nYOUR CONTROL\n")).is_empty());
+        // a misread set code that is no candidate's leaves the number with its set size
+        let r = parse_collector("004/249M M2-ENOCHN\n");
+        assert_eq!((r.number, r.set.as_deref()), (Some(4), Some("m2")));
+        assert_eq!(collector_allows(&r, &l(&["nph #1", "mm2 #4", "uma #5"])).unwrap(), vec![false, true, false]);
+        let r = parse_collector("004/249M NPH-EN\n");
+        assert_eq!(collector_allows(&r, &l(&["nph #1", "mm2 #4"])).unwrap(), vec![false, false], "a candidate's code that disagrees still counts");
+        let r = strict_band_read(parse_collector("MM2 EN JASON CHAN\n"));
+        assert_eq!((r.number, r.set.as_deref()), (None, Some("mm2")));
+    }
+
+    #[test]
     fn collector_partial_and_garbage() {
         assert_eq!(parse_collector("0071").number, Some(71));
         assert_eq!(parse_collector("MH3 EN").set.as_deref(), Some("mh3"));
@@ -596,14 +719,23 @@ mod tests {
     #[test]
     fn collector_decides_among_candidates_only() {
         let c = l(&["2xm #306", "j22 #806"]);
-        let read = CollectorRead { number: Some(806), ..Default::default() };
+        let read = CollectorRead { number: Some(806), total: Some(1000), ..Default::default() };
         assert_eq!(choose(&c, collector_allows(&read, &c).as_deref(), &[]), Some(Settled { label: "j22 #806".into(), by: "collector_line" }));
+        // alone, 806 is one digit from 306 (8 and 3 are easily confused): no decision
+        let read = CollectorRead { number: Some(806), ..Default::default() };
+        assert_eq!(collector_allows(&read, &c), None);
         // set code alone
         let read = CollectorRead { set: Some("2xm".into()), ..Default::default() };
         assert_eq!(choose(&c, collector_allows(&read, &c).as_deref(), &[]).unwrap().label, "2xm #306");
         // OCR confusion in the code: 2XM read as ZXM
         let read = CollectorRead { set: Some("zxm".into()), ..Default::default() };
         assert_eq!(choose(&c, collector_allows(&read, &c).as_deref(), &[]).unwrap().label, "2xm #306");
+        // a lone number one digit away from another candidate's does not count
+        let c3 = l(&["c21 #234", "mb2 #254", "cmr #297"]);
+        assert_eq!(collector_allows(&CollectorRead { number: Some(254), ..Default::default() }, &c3), None);
+        let with_total = CollectorRead { number: Some(254), total: Some(300), ..Default::default() };
+        assert_eq!(collector_allows(&with_total, &c3).unwrap(), vec![false, true, false]);
+        assert!(one_digit_apart(4, 1) && one_digit_apart(234, 254) && !one_digit_apart(806, 317) && !one_digit_apart(71, 71));
         // contradicts every candidate: nothing changes
         let read = CollectorRead { number: Some(5), set: Some("m19".into()), ..Default::default() };
         assert_eq!(choose(&c, collector_allows(&read, &c).as_deref(), &[]), None);

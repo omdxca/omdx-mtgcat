@@ -411,9 +411,18 @@ impl<'a> Pipeline<'a> {
                     if hpx < art::settle::min_card_px_for_ocr() {
                         return None;
                     }
-                    let h = hpx.min(1600.0) as u32;
-                    crate::vision::warp::warp_card_sized(img, q, h * 630 / 880, h).map(|c| orient.apply(&c))
+                    // padded so the collector band can look past an outline that is off at the bottom
+                    let pad = art::settle::COLLECTOR_PAD;
+                    let pq: Quad = [(-pad, -pad), (1.0 + pad, -pad), (1.0 + pad, 1.0 + pad), (-pad, 1.0 + pad)].map(|(u, v)| crate::vision::detect::card_point(q, u, v));
+                    let h = (hpx.min(1600.0) * (1.0 + 2.0 * pad)) as u32;
+                    crate::vision::warp::warp_card_sized(img, &pq, h * 630 / 880, h).map(|c| orient.apply(&c))
                 });
+                if let (Some(d), Some(h), Some((_, q))) = (&self.args.debug_dir, &hires, frame) {
+                    if self.args.verbose >= 2 {
+                        eprintln!("mtgcat:   set check outline {:?} -> {}x{}", q.map(|p| (p.0.round() as i32, p.1.round() as i32)), h.width(), h.height());
+                        let _ = h.save(d.join(format!("{:05}-settle-card.png", self.debug_n + 1)));
+                    }
+                }
                 let ix = self.art.as_ref().unwrap();
                 let got = self.settler.as_mut().unwrap().settle(&si.set_candidates, &ix.cards, &up, hires.as_ref());
                 // only a printing the index has (its id is needed for the price and the link)

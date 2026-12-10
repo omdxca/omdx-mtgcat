@@ -355,8 +355,9 @@ printing). Two ways:
 
 - `scripts/fetch-scryfall-images-all-prints.sh` (same as `fetch-scryfall-images.sh -b default_cards`) downloads every printing's image (about twice
   the images), then `mtgcat index build --bulk default_cards` indexes all of them. Prints that share art
-  but differ in frame or border are then often told apart; when their inlier counts are within 15%, the
-  set is reported as ambiguous with all of them as candidates.
+  but differ in frame or border are not told apart by the picture match (inlier counts do not separate
+  them reliably); since 0.0.18 all of them are candidates (`ambiguous`), those with 85% or more of the best
+  match's inliers first, and the card itself settles it where it can (below).
 - Or keep the `unique_artwork` index: if `~/.local/share/mtgcat/images/default_cards.jsonl` exists when
   you run `mtgcat index build`, the other printings of each artwork are recorded, so answers become
   `exact` or `ambiguous` instead of `unknown`.
@@ -382,6 +383,11 @@ candidates apart, and only ever chooses among `set_candidates`:
   Pairs that differ all over (different scans) or in a mark smaller than about 20 pixels of the 146x204
   image (The List's corner icon) say nothing. Groups of more than 8 candidates are skipped.
 
+Since 0.0.18 the collector line is read from the card image padded by 8% past the detected outline, with a
+taller band over the bottom left as a second try (a number only with its set size, `004/249`; a set code
+before `EN`), and a lone number is ignored when another candidate's differs in one digit only. `-vv` with
+`--debug-dir` saves the image it read (`NNNNN-settle-card.png`); `MTGCAT_DEBUG_COLLECTOR=1` logs the OCR text.
+
 A printing is chosen only when every other candidate is ruled out; a read that contradicts every
 candidate changes nothing (better ambiguous than wrong). Then `set_confidence` is `exact`, `set_exact`
 true, `set`/`collector_number` (and the `--link` page and `--price`) are that printing's, the new field
@@ -403,6 +409,11 @@ printings and scans as the index images, so the numbers are optimistic):
 | 540-680 px (1.4-2.2), the C920 at the usual distance | 710 | 53 (7.5%) | 0 | 0 |
 | 700-850 px (0.9-1.4) | 729 | 159 (21.8%) | 0 | 86 |
 | 850-1000 px (0.6-1.1) | 718 | 210 (29.2%) | 0 | 143 |
+
+Since 0.0.18 (all same-art printings are candidates, so more cards count as ambiguous; same eval):
+540-680 px 34 of 815 settled (the cases the old numbers settled by dropping candidates are now
+ambiguous), 700-850 px 142 (17.4%), 850-1000 px 226 (27.7%), 1000-1080 px 221 (27.1%), 0 wrong in all.
+Lowering the 700 px gate to 450 settled 36 of the 540-680 px set but 2 wrongly, so it stays at 700.
 
 On 108 of Ryan's saved scans (540-680 px), 31 ambiguous sets gave 1 settled (Deafening Silence, the
 white-bordered mb2 printing over eld). Most remaining ambiguity is between printings that look the
