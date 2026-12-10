@@ -94,6 +94,31 @@ pub fn read(strip: &GrayImage, psm: u32) -> Result<RawRead> {
     Ok(RawRead { text, confidence, lines, reader: "tesseract", millis: t0.elapsed().as_millis() })
 }
 
+/// Plain text of an image (lines separated by newlines), optionally limited to `whitelist`
+/// characters. For small fixed-format text such as a card's collector line.
+pub fn read_with(img: &GrayImage, psm: u32, whitelist: Option<&str>) -> Result<String> {
+    let mut png = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
+    let mut cmd = Command::new("tesseract");
+    cmd.args(["stdin", "stdout", "-l", "eng", "--psm", &psm.to_string(), "--dpi", "300"]);
+    if let Some(w) = whitelist {
+        cmd.args(["-c", &format!("tessedit_char_whitelist={w}")]);
+    }
+    let mut child = cmd
+        .env("OMP_THREAD_LIMIT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("spawn tesseract (install the tesseract-ocr package)")?;
+    child.stdin.take().unwrap().write_all(&png)?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        bail!("tesseract failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

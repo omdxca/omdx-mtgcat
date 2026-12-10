@@ -8,6 +8,7 @@
 use crate::capture::{Frame, FrameSource};
 use crate::catalog::{matcher, CardIdentity, Catalog};
 use crate::art;
+use std::collections::HashMap;
 use crate::cli::{Flip, Method, ReaderMode, RunArgs};
 use crate::output::{now_ts, Output, PriceEvent, Record};
 use crate::price::{self, Done, Job, PriceClient, PriceService};
@@ -140,6 +141,10 @@ pub struct Pipeline<'a> {
     pub scans: Option<crate::scans::ScanSaver>,
     /// Candidate images of the card sessions.
     pub shots: crate::scans::Shots,
+    /// --set: settles ambiguous sets from the card itself (None with --no-settle-set).
+    settler: Option<art::settle::Settler>,
+    /// Per (card session, candidates): tries so far and the printing chosen.
+    settled: HashMap<(u64, String), (u8, Option<(String, &'static str)>)>,
 }
 
 
@@ -158,6 +163,10 @@ pub struct Stats {
     pub art_calls: u64,
     pub art_ms: f64,
     pub disagreements: u64,
+    /// Ambiguous sets looked at / settled, and the time it took.
+    pub settle_calls: u64,
+    pub settle_ms: f64,
+    pub settled: u64,
 }
 
 impl<'a> Pipeline<'a> {
@@ -179,6 +188,13 @@ impl<'a> Pipeline<'a> {
             None
         };
         let art_cfg = args.art.config();
+        let settler = match &art {
+            Some(ix) if args.set && !args.no_settle_set && ix.meta.printings_known => {
+                let dir = args.data_dir.clone().unwrap_or_else(crate::catalog::index::default_data_dir);
+                Some(art::settle::Settler::new(&art::index::images_dir(&dir, &ix.meta.bulk), &ix.cards))
+            }
+            _ => None,
+        };
         let vlm = match args.reader {
             _ if args.method == Method::Image => None,
             ReaderMode::Tesseract => None,
@@ -205,7 +221,7 @@ impl<'a> Pipeline<'a> {
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default(), art, art_cfg, scans: None, shots: Default::default() })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default(), art, art_cfg, scans: None, shots: Default::default(), settler, settled: HashMap::new() })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -361,6 +377,69 @@ impl<'a> Pipeline<'a> {
             }
         }
         Some(Attempt { orient: o, crop: 0, reject: None, vlm_ok: false, sharpness: 0.0, read: None, matched: None, confident: m.accepted, art: Some(hit) })
+    }
+
+    /// --set: settle ambiguous picture-match sets of these reads from the card itself, choosing
+    /// only among the candidates (see `art::settle`). `frame`: the camera frame and the card's
+    /// outline in it (for the collector line at full resolution). At most 3 tries per card session
+    /// and candidate group; a printing once chosen stays chosen for the session.
+    pub fn settle_sets(&mut self, atts: &mut [Attempt], card: &RgbImage, frame: Option<(&RgbImage, &Quad)>, session: u64) {
+        const TRIES: u8 = 3;
+        if self.settler.is_none() {
+            return;
+        }
+        for att in atts.iter_mut() {
+            let orient = att.orient;
+            let Some(h) = att.art.as_mut().filter(|h| h.accepted) else { continue };
+            let Some(si) = h.set.as_mut().filter(|s| s.set_confidence == "ambiguous" && s.set_candidates.len() > 1) else { continue };
+            // Still images (not --sequence) are each their own card, whatever the session number.
+            let per_file = self.args.input.is_some() && !self.args.sequence;
+            let key = (if per_file { self.stats.frames | 1 << 63 } else { session }, si.set_candidates.join("|"));
+            if self.settled.len() > 512 {
+                self.settled.clear();
+            }
+            let entry = self.settled.entry(key).or_insert((0, None));
+            if entry.1.is_none() && entry.0 < TRIES {
+                entry.0 += 1;
+                let t0 = Instant::now();
+                let up = orient.apply(card);
+                let hires = frame.and_then(|(img, q)| {
+                    let side = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+                    let hpx = (side(q[0], q[3]) + side(q[1], q[2])) / 2.0;
+                    let wpx = (side(q[0], q[1]) + side(q[3], q[2])) / 2.0;
+                    let hpx = hpx.max(wpx); // the outline may start on a long side
+                    if hpx < art::settle::min_card_px_for_ocr() {
+                        return None;
+                    }
+                    let h = hpx.min(1600.0) as u32;
+                    crate::vision::warp::warp_card_sized(img, q, h * 630 / 880, h).map(|c| orient.apply(&c))
+                });
+                let ix = self.art.as_ref().unwrap();
+                let got = self.settler.as_mut().unwrap().settle(&si.set_candidates, &ix.cards, &up, hires.as_ref());
+                // only a printing the index has (its id is needed for the price and the link)
+                entry.1 = got.filter(|g| ix.labels.contains(&g.label)).map(|g| (g.label, g.by));
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                self.stats.settle_calls += 1;
+                self.stats.settle_ms += ms;
+                if entry.1.is_some() {
+                    self.stats.settled += 1;
+                }
+                if self.args.verbose >= 1 {
+                    eprintln!("mtgcat:   set check {} -> {} ({ms:.0} ms{})", si.set_candidates.join(", "), entry.1.as_ref().map_or("still ambiguous", |e| e.0.as_str()), if hires.is_some() { ", collector line read" } else { "" });
+                }
+            }
+            if let Some((label, by)) = entry.1.clone() {
+                let ix = self.art.as_ref().unwrap();
+                if let Some(c) = ix.cards.iter().find(|c| c.print_label() == label) {
+                    si.set = c.set.clone();
+                    si.collector_number = c.collector_number.clone();
+                    si.set_exact = true;
+                    si.set_confidence = "exact";
+                    si.set_resolved_by = Some(by);
+                    h.print = c.print_ref();
+                }
+            }
+        }
     }
 
     /// One read with the chosen --method. `crosscheck` (--method both, after the
@@ -911,7 +990,8 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             if crosscheck {
                 crosschecked = true;
             }
-            let got = p.read_any(&card, crosscheck);
+            let mut got = p.read_any(&card, crosscheck);
+            p.settle_sets(&mut got, &card, quad.as_ref().map(|q| (&img, q)), tag);
             p.debug_save(&card, got.first());
             if p.scans.is_some() {
                 if let Some(q) = &quad {
@@ -1061,6 +1141,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
 pub fn summary(p: &Pipeline, elapsed: Duration) -> String {
     let s = &p.stats;
     let pics = if s.art_calls > 0 { format!(" | picture matches {} (avg {:.0} ms)", s.art_calls, s.art_ms / s.art_calls as f64) } else { String::new() };
+    let pics = if s.settle_calls > 0 { format!("{pics} | set checks {} (settled {}, avg {:.0} ms)", s.settle_calls, s.settled, s.settle_ms / s.settle_calls as f64) } else { pics };
     let dis = if s.disagreements > 0 { format!(" | disagreements {}", s.disagreements) } else { String::new() };
     format!(
         "frames {} | with card {} | gated {} | OCR calls {} (avg {} ms) | VLM calls {} (avg {} ms){pics} | confident reads {} | printed {} | corrected {}{dis} | {:.1}s",
@@ -1086,7 +1167,7 @@ mod tests {
     fn att_with_print(conf: &'static str) -> (CardIdentity, Attempt) {
         let id = CardIdentity { name: "Strix Serenade".into(), oracle_id: "o".into(), face: None, set: None };
         let print = art::PrintRef { id: "pid".into(), name: "Strix Serenade".into(), set: "mh3".into(), collector_number: "71".into() };
-        let set = art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: conf == "exact", set_confidence: conf, set_candidates: vec![] };
+        let set = art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: conf == "exact", set_confidence: conf, set_candidates: vec![], set_resolved_by: None };
         let hit = ArtHit { id: id.clone(), inliers: 100, runner_up: 5, accepted: true, set: Some(set), print, ms: 1.0 };
         (id, Attempt { orient: Orient::Upright, crop: 0, reject: None, vlm_ok: false, sharpness: 0.0, read: None, matched: None, confident: true, art: Some(hit) })
     }

@@ -18,6 +18,7 @@ pub mod eval;
 pub mod features;
 pub mod index;
 pub mod keypoints;
+pub mod settle;
 
 pub use index::{ArtCard, ArtIndex};
 
@@ -98,9 +99,14 @@ pub struct SetInfo {
     /// "exact", "ambiguous" (other printings with the same art could be it) or
     /// "unknown" (index built without the list of every printing).
     pub set_confidence: &'static str,
-    /// With "ambiguous": every printing it could be, best match first ("mh3 #71").
+    /// With "ambiguous": every printing it could be, best match first ("mh3 #71"). When the card
+    /// itself settled it (`set_resolved_by`), the printings it was chosen from.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub set_candidates: Vec<String>,
+    /// How an ambiguous set was settled from the card itself: "collector_line" (the collector
+    /// number / set code read) or "printing_marks" (a stamp or mark only some candidates have).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_resolved_by: Option<&'static str>,
 }
 
 impl SetInfo {
@@ -162,6 +168,7 @@ pub fn set_info_of(cards: &[ArtCard], labels: &std::collections::HashSet<String>
         set_exact: exact,
         set_confidence: conf,
         set_candidates: if cands.len() > 1 { cands } else { Vec::new() },
+        set_resolved_by: None,
     })
 }
 
@@ -306,7 +313,7 @@ mod tests {
 
     #[test]
     fn set_suffix_formats() {
-        let mut s = SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![] };
+        let mut s = SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![], set_resolved_by: None };
         assert_eq!(s.suffix(), " (mh3 #71)");
         s.set_confidence = "unknown";
         assert_eq!(s.suffix(), " (mh3 #71?)");

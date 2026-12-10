@@ -405,7 +405,8 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                 s.crosschecked = true;
             }
             let (session, printed) = (s.session, s.stream.voter.emitted().is_some());
-            let got = p.read_any(&card, crosscheck);
+            let mut got = p.read_any(&card, crosscheck);
+            p.settle_sets(&mut got, &card, Some((&img, &s.quad)), session);
             p.debug_save(&card, got.first());
             if p.scans.is_some() {
                 p.shots.read(session, &img, &s.quad, &card);

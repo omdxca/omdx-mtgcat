@@ -1,6 +1,6 @@
 [package]
 name = "mtgcat"
-version = "0.0.12"
+version = "0.0.13"
 edition = "2021"
 description = "Print the name of the Magic: The Gathering card in front of a USB camera"
 license = "AGPL-3.0-only"

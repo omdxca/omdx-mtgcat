@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn set_fields_only_when_given() {
         let id = CardIdentity { name: "Strix Serenade".into(), oracle_id: "x".into(), face: None, set: None };
-        let si = crate::art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![] };
+        let si = crate::art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![], set_resolved_by: None };
         let mut r = Record { event: "card", id: &id, previous: None, score: 0.9, ocr_conf: 0.0, votes: 2, reader: "image", method: "image", inliers: Some(150), runner_up: Some(12), set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, image: None, ts: 1.0 };
         let text = Output::plain(false);
         let json = Output::plain(true);
@@ -508,7 +508,7 @@ mod tests {
         r.scryfall_uri = Some("https://scryfall.com/card/m10/1/fog".into());
         assert_eq!(text.line(&r), "Fog https://scryfall.com/card/m10/1/fog");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json.line(&r)).unwrap()["scryfall_uri"], "https://scryfall.com/card/m10/1/fog");
-        let si = crate::art::SetInfo { set: "m10".into(), collector_number: "1".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![] };
+        let si = crate::art::SetInfo { set: "m10".into(), collector_number: "1".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![], set_resolved_by: None };
         r.set = Some(&si);
         r.previous = Some("Frog");
         assert_eq!(text.line(&r), "Fog (m10 #1) (corrected, was: Frog) https://scryfall.com/card/m10/1/fog");

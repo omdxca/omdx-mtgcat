@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "mtgcat"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

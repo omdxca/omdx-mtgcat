@@ -478,7 +478,7 @@ mod tests {
     }
 
     fn si(set: &str, num: &str, conf: &'static str) -> crate::art::SetInfo {
-        crate::art::SetInfo { set: set.into(), collector_number: num.into(), set_exact: conf == "exact", set_confidence: conf, set_candidates: vec![] }
+        crate::art::SetInfo { set: set.into(), collector_number: num.into(), set_exact: conf == "exact", set_confidence: conf, set_candidates: vec![], set_resolved_by: None }
     }
 
     /// Before/after pictures of the overlay for the set label and truncation, in

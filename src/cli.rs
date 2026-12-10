@@ -358,6 +358,10 @@ pub struct RunArgs {
     /// "Strix Serenade (mh3 #71)" (picture matches only; JSON gains set fields)
     #[arg(long)]
     pub set: bool,
+    /// With --set: do not try to settle ambiguous sets from the card itself (collector line,
+    /// printing marks such as promo stamps); report every candidate printing instead
+    #[arg(long)]
+    pub no_settle_set: bool,
     /// Also look up the card's price on Scryfall (live API, cached 24 h) and print it on its own line
     /// after the name: `$1.23 (foil $4.56)` for a known printing (with --set), else the spread over all
     /// printings, `$0.25-$14.99 across 23 prints`. json, jsonl and yaml get a `price` object in the card's item (csv: the price columns, html: the cell)
