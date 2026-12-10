@@ -1,6 +1,6 @@
 [package]
 name = "mtgcat"
-version = "0.0.13"
+version = "0.0.14"
 edition = "2021"
 description = "Print the name of the Magic: The Gathering card in front of a USB camera"
 license = "AGPL-3.0-only"
@@ -55,6 +55,7 @@ data or images are shipped in this package."""
 assets = [
     ["target/release/mtgcat", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/mtgcat/README.md", "644"],
+    ["docs/USAGE.md", "usr/share/doc/mtgcat/docs/USAGE.md", "644"],
     ["man/mtgcat.1", "usr/share/man/man1/mtgcat.1", "644"],
     ["LICENSE", "usr/share/doc/mtgcat/LICENSE", "644"],
     ["NOTICE", "usr/share/doc/mtgcat/NOTICE", "644"],

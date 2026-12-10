@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.14 (2026-12-09)
+
+- **Shorter README.** The README now only covers what mtgcat is, the demo gifs, downloading, installing, the
+  one-time card data setup and a few basic commands. The full documentation moved unchanged to `docs/USAGE.md`
+  (only the title and relative link/image paths changed).
+- **Packages install the full documentation.** The Debian package (cargo-deb and dpkg-deb paths) and
+  `make install-local` now also install `docs/USAGE.md` as `/usr/share/doc/mtgcat/docs/USAGE.md` (the README's relative link works there); `make uninstall`
+  removes it.
+
 ## 0.0.13 (2026-12-09)
 
 - **Ambiguous sets settled from the card itself.** With `--set`, when several printings share the art,

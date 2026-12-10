@@ -101,13 +101,15 @@ install-local: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(NAME)
 	test ! -f $(MAN_SRC) || install -Dm644 $(MAN_SRC) $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	test ! -f $(DOC_SRC) || install -Dm644 $(DOC_SRC) $(DESTDIR)$(DOCDIR)/README.md
+	test ! -f docs/USAGE.md || install -Dm644 docs/USAGE.md $(DESTDIR)$(DOCDIR)/docs/USAGE.md
 	test ! -f LICENSE || install -Dm644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
 	test ! -f NOTICE || install -Dm644 NOTICE $(DESTDIR)$(DOCDIR)/NOTICE
 
 uninstall: ## Remove what `make install-local` installed (cached card data in the user's data dir is kept)
 	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
 	rm -f $(DESTDIR)$(MANDIR)/man1/$(NAME).1
-	rm -f $(DESTDIR)$(DOCDIR)/README.md
+	rm -f $(DESTDIR)$(DOCDIR)/README.md $(DESTDIR)$(DOCDIR)/docs/USAGE.md
+	-rmdir $(DESTDIR)$(DOCDIR)/docs 2>/dev/null
 	rm -f $(DESTDIR)$(DOCDIR)/LICENSE $(DESTDIR)$(DOCDIR)/NOTICE
 	-rmdir $(DESTDIR)$(DOCDIR) 2>/dev/null
 
