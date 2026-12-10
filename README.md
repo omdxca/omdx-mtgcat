@@ -17,8 +17,8 @@ See [CHANGELOG.md](CHANGELOG.md) for what each version added.
 <!-- Demo video: uncomment when ready.
 <video src="./demo.mp4" controls></video>
 -->
-![mtgcat single card demo](docs/demo-single-card.gif)
-![mtgcat multiple card demo](docs/demo-multiple-cards.gif)
+![mtgcat single card demo](demo-single-card.gif)
+![mtgcat multiple card demo](demo-multiple-cards.gif)
 
 ## Contents
 
