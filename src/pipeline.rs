@@ -571,7 +571,7 @@ impl PriceCtx {
             Some(d) => Some(std::path::PathBuf::from(d)),
             None => price::default_cache_dir(),
         };
-        PriceCtx { svc: PriceService::start(PriceClient::new(cache)), meta: Default::default(), next: 0, quiet: a.quiet }
+        PriceCtx { svc: PriceService::start(PriceClient::new(cache).with_source(a.price_source.into(), None)), meta: Default::default(), next: 0, quiet: a.quiet }
     }
 
     pub(crate) fn submit(&mut self, lookup: price::Lookup, meta: PriceMeta) {

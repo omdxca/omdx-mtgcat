@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.12 (2026-12-09)
+
+- **Price snapshots: all prices downloaded once, used offline.** New `scripts/fetch-scryfall-prices.sh`
+  downloads Scryfall's bulk file `default_cards` (every printing) and saves a compact per-printing
+  price list in `$XDG_DATA_HOME/mtgcat/prices/YYYY-MM-DD/` (local date): `prices.jsonl` (id, oracle_id,
+  name, set, collector_number, usd, usd_foil, usd_etched, eur, eur_foil, tix) and `meta.json` (bulk
+  updated_at, download time, count; a note when the bulk's UTC date differs from the folder date).
+  The ~80 MB download (about 660 MB unpacked) is reduced on the fly and not kept unless `--keep-raw`.
+  Running it again on the same day replaces that day's folder (written to a temporary folder, then
+  renamed).
+- **Price lookups use the newest snapshot first.** `--price`, `--include-price-preview` and
+  `mtgcat price NAME|ID` look in the newest dated snapshot before the API: a known printing by its
+  Scryfall id, otherwise every printing with that exact name (case-insensitive), with the same output
+  as the API path. The JSON `price` object gains `price_source` (`snapshot` or `api`) and, for a
+  snapshot, `snapshot_date`. Cards missing from the snapshot fall back to the API and its 24 h cache
+  (`~/.cache/mtgcat/prices/`, unchanged). New `--price-source auto|local|api` (default `auto`;
+  `local` never uses the network and fails for cards not in the snapshot; `api` ignores snapshots).
+  The snapshot is loaded once, on the first price lookup: about 0.13 s and about 60 MB more memory
+  for 120,286 printings (30 MB file).
+- Fixed test attributes in `src/cli.rs` (from v0.0.10): `#[test]` was doubled on
+  `max_card_count_flag_and_mode`, so `save_scans_flags` never ran.
+
 ## 0.0.11 (2026-12-09)
 
 - **Preview: the set on the card labels.** With picture matching on (`--method image` or `--method

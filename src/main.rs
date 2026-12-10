@@ -12,6 +12,7 @@ mod format;
 mod link;
 mod pipeline;
 mod price;
+mod price_snapshot;
 mod scans;
 mod sched;
 mod preview;
@@ -229,7 +230,7 @@ fn index_cmd(cmd: IndexCmd) -> Result<i32> {
 }
 
 /// `mtgcat price NAME|ID`: one lookup, printed like a `--price` answer.
-fn price_cmd(query: &str, json: bool, cache: Option<&str>) -> Result<i32> {
+fn price_cmd(query: &str, json: bool, cache: Option<&str>, source: cli::PriceSource) -> Result<i32> {
     let is_id = query.len() == 36 && query.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     let (lookup, scope) = if is_id { (price::Lookup::Print(query.to_string()), price::Scope::Print) } else { (price::Lookup::Name(query.to_string()), price::Scope::AllPrints) };
     let dir = match cache {
@@ -237,9 +238,9 @@ fn price_cmd(query: &str, json: bool, cache: Option<&str>) -> Result<i32> {
         Some(d) => Some(PathBuf::from(d)),
         None => price::default_cache_dir(),
     };
-    match price::PriceClient::new(dir).lookup(&lookup) {
-        Ok(prints) => {
-            let report = price::Report { scope, prints };
+    match price::PriceClient::new(dir).with_source(source.into(), None).lookup_with_origin(&lookup) {
+        Ok((prints, origin)) => {
+            let report = price::Report { scope, prints, origin: Some(origin) };
             if json {
                 let mut m = serde_json::Map::new();
                 m.insert("event".into(), "price".into());
@@ -303,7 +304,7 @@ fn real_main() -> Result<i32> {
             return Ok(0);
         }
         Some(Command::Index { cmd }) => return index_cmd(cmd),
-        Some(Command::Price { query, json, price_cache }) => return price_cmd(&query, json, price_cache.as_deref()),
+        Some(Command::Price { query, json, price_cache, price_source }) => return price_cmd(&query, json, price_cache.as_deref(), price_source),
         Some(Command::Devices) => {
             for l in capture::v4l::list_devices() {
                 println!("{l}");

@@ -45,6 +45,9 @@ pub enum Command {
         /// Cache directory (default ~/.cache/mtgcat/prices); "none" = no cache
         #[arg(long, value_name = "DIR|none")]
         price_cache: Option<String>,
+        /// Where prices come from: auto (newest local snapshot, else the API), local, api
+        #[arg(long, value_enum, default_value_t = PriceSource::Auto)]
+        price_source: PriceSource,
     },
     /// List capture-capable V4L2 devices
     Devices,
@@ -194,6 +197,28 @@ pub enum Method {
     Both,
 }
 
+/// `--price-source`
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PriceSource {
+    /// Newest local snapshot when it has the card, else the API
+    #[default]
+    Auto,
+    /// Only the newest local snapshot
+    Local,
+    /// Only the Scryfall API
+    Api,
+}
+
+impl From<PriceSource> for crate::price::PriceSource {
+    fn from(s: PriceSource) -> Self {
+        match s {
+            PriceSource::Auto => crate::price::PriceSource::Auto,
+            PriceSource::Local => crate::price::PriceSource::Local,
+            PriceSource::Api => crate::price::PriceSource::Api,
+        }
+    }
+}
+
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReaderMode {
     /// tesseract, then the vision model if reachable and the read is not confident
@@ -341,6 +366,9 @@ pub struct RunArgs {
     /// Where --price keeps its 24 h cache (default ~/.cache/mtgcat/prices); "none" = no cache
     #[arg(long, value_name = "DIR|none")]
     pub price_cache: Option<String>,
+    /// Where prices come from: auto = the newest local snapshot (`scripts/fetch-scryfall-prices.sh`, ~/.local/share/mtgcat/prices/YYYY-MM-DD) when it has the card, else Scryfall's API; local = only the snapshot; api = only the API (both use the 24 h cache)
+    #[arg(long, value_enum, default_value_t = PriceSource::Auto)]
+    pub price_source: PriceSource,
     /// Also print the card's Scryfall page URL (the matched printing's page for a picture match,
     /// else the card's own page); JSON gains `scryfall_uri`
     #[arg(long)]
@@ -544,7 +572,6 @@ mod scan_flag_tests {
     use super::*;
 
     #[test]
-    #[test]
     fn max_card_count_flag_and_mode() {
         let r = Cli::try_parse_from(["mtgcat"]).unwrap().run;
         assert_eq!(r.max_card_count, 1);
@@ -559,6 +586,18 @@ mod scan_flag_tests {
         assert!(Cli::try_parse_from(["mtgcat", "--max-cards", "4"]).is_err(), "removed");
     }
 
+    #[test]
+    fn price_source_flag() {
+        let r = Cli::try_parse_from(["mtgcat"]).unwrap().run;
+        assert_eq!(r.price_source, PriceSource::Auto, "default auto");
+        let r = Cli::try_parse_from(["mtgcat", "--price", "--price-source", "local"]).unwrap().run;
+        assert_eq!(r.price_source, PriceSource::Local);
+        let c = Cli::try_parse_from(["mtgcat", "price", "Fog", "--price-source", "api"]).unwrap();
+        assert!(matches!(c.command, Some(Command::Price { price_source: PriceSource::Api, .. })));
+        assert!(Cli::try_parse_from(["mtgcat", "price", "Fog", "--price-source", "disk"]).is_err());
+    }
+
+    #[test]
     fn save_scans_flags() {
         let r = Cli::try_parse_from(["mtgcat"]).unwrap().run;
         assert!(!r.no_save_scans && r.save_scans.is_none(), "saving is on by default");

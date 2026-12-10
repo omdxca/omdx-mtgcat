@@ -1,4 +1,4 @@
-.TH MTGCAT 1 "December 2026" "mtgcat 0.0.11" "User Commands"
+.TH MTGCAT 1 "December 2026" "mtgcat 0.0.12" "User Commands"
 .SH NAME
 mtgcat \- print the name of the Magic: The Gathering card in front of a USB camera
 .SH SYNOPSIS
@@ -147,13 +147,16 @@ Show the USD price of the recognized card (each card with \fB\-\-max\-card\-coun
 Hide the \fBUnique: N\fR count in the top\-right corner of the \fB\-\-preview\fR overlay (shown by default, in single\-card and multi\-card mode, with or without \fB\-\-unique\fR). N is the number of distinct cards printed so far by this run of mtgcat (a session is one run). It uses the same key as \fB\-\-unique\fR: the card name, or with \fB\-\-set\fR the printing (name, set, collector number) when the picture match knows it exactly. A correction moves the count from the wrong name to the right one, so it is not counted twice (unless the wrong name was also printed by another card of this run). Cards that \fB\-\-unique\fR loads from an existing \fB\-o\fR file and does not print are not counted. Needs \fB\-\-preview\fR or \fBmtgcat mpv|vlc\fR.
 .TP
 .B \-\-price\-cache \fIDIR\fR|none
+.TP
+.B \-\-price\-source auto|local|api
+Where prices come from (\fB\-\-price\fR, \fB\-\-include\-price\-preview\fR, \fBmtgcat price\fR). \fBauto\fR (default): the newest local price snapshot (\fBscripts/fetch\-scryfall\-prices.sh\fR, ~/.local/share/mtgcat/prices/YYYY\-MM\-DD/prices.jsonl) when it has the card, else the Scryfall API and its 24 h cache. \fBlocal\fR: only the snapshot. \fBapi\fR: only the API. The JSON \fBprice\fR object gets \fBprice_source\fR ("snapshot" or "api") and, for a snapshot, \fBsnapshot_date\fR.
 Where \fB\-\-price\fR keeps its cache (default ~/.cache/mtgcat/prices, honouring XDG_CACHE_HOME).
 .TP
 .B \-\-shortlist \fIN\fR, \-\-query\-keypoints \fIN\fR, \-\-min\-inliers \fIN\fR, \-\-inlier\-ratio \fIX\fR
 Picture matching: candidates re-ranked (50), keypoints from the camera card (800), and the accept rule: at least N inliers (30) and X times (2) the inliers of the best different card.
 .SH PRICE SUBCOMMAND
 .B mtgcat price
-\fINAME\fR|\fIID\fR [\fB\-\-json\fR] [\fB\-\-price\-cache\fR \fIDIR\fR|none]
+\fINAME\fR|\fIID\fR [\fB\-\-json\fR] [\fB\-\-price\-cache\fR \fIDIR\fR|none] [\fB\-\-price\-source\fR auto|local|api]
 .PP
 One lookup without the camera: an exact card name gives the spread over all printings, a Scryfall card id (uuid) the price of that printing. Exit status 6 when Scryfall cannot be reached.
 .SH CARD DETECTION
@@ -203,6 +206,8 @@ mpv in kitty runs with \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg
 ~/.local/share/mtgcat/art/art\-v1.* (picture index)
 .br
 ~/.cache/mtgcat/prices/ (\-\-price answers, 24 h)
+.br
+~/.local/share/mtgcat/prices/YYYY\-MM\-DD/ (price snapshots, scripts/fetch\-scryfall\-prices.sh)
 .br
 ~/.local/state/mtgcat/focus.tsv (remembered focus per camera)
 .br

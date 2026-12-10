@@ -164,6 +164,8 @@ pub enum Scope {
 pub struct Report {
     pub scope: Scope,
     pub prints: Vec<PrintPrice>,
+    /// Where the prices came from (None: not recorded, e.g. in tests).
+    pub origin: Option<Origin>,
 }
 
 fn usd(v: f64) -> String {
@@ -303,6 +305,12 @@ impl Report {
                 m.insert("prices".into(), Value::Array(arr));
             }
         }
+        if let Some(o) = &self.origin {
+            m.insert("price_source".into(), json!(o.name()));
+            if let Some(d) = o.snapshot_date() {
+                m.insert("snapshot_date".into(), json!(d));
+            }
+        }
         m
     }
 }
@@ -410,12 +418,50 @@ impl std::fmt::Display for PriceError {
     }
 }
 
+/// `--price-source`: where prices come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PriceSource {
+    /// The newest local snapshot when it has the card, else the API (and its 24 h cache).
+    #[default]
+    Auto,
+    /// Only the newest local snapshot.
+    Local,
+    /// Only the API (and its 24 h cache).
+    Api,
+}
+
+/// Where an answer came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    Snapshot { date: String },
+    Api,
+}
+
+impl Origin {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Origin::Snapshot { .. } => "snapshot",
+            Origin::Api => "api",
+        }
+    }
+    pub fn snapshot_date(&self) -> Option<&str> {
+        match self {
+            Origin::Snapshot { date } => Some(date),
+            Origin::Api => None,
+        }
+    }
+}
+
 pub struct PriceClient {
     agent: ureq::Agent,
     base: String,
     cache: Option<PathBuf>,
     ttl: Duration,
     gap: Duration,
+    source: PriceSource,
+    /// Snapshot folder root; None = default. Loaded on the first lookup.
+    snapshot_root: Option<PathBuf>,
+    snapshot: std::sync::OnceLock<Option<crate::price_snapshot::Snapshot>>,
 }
 
 impl PriceClient {
@@ -425,7 +471,7 @@ impl PriceClient {
 
     pub fn with_base(base: &str, cache: Option<PathBuf>, gap: Duration) -> Self {
         let agent = ureq::Agent::config_builder().timeout_global(Some(HTTP_TIMEOUT)).user_agent(USER_AGENT).build().into();
-        PriceClient { agent, base: base.trim_end_matches('/').to_string(), cache, ttl: CACHE_TTL, gap }
+        PriceClient { agent, base: base.trim_end_matches('/').to_string(), cache, ttl: CACHE_TTL, gap, source: PriceSource::Auto, snapshot_root: None, snapshot: std::sync::OnceLock::new() }
     }
 
     fn get(&self, url: &str) -> std::result::Result<Value, PriceError> {
@@ -437,8 +483,56 @@ impl PriceClient {
         resp.body_mut().read_json::<Value>().map_err(|e| PriceError::Other(format!("unreadable Scryfall answer: {e}")))
     }
 
-    /// The printings (one for `Lookup::Print`) with their prices; cached for 24 h.
+    /// Set `--price-source` and the snapshot root (None = `$XDG_DATA_HOME/mtgcat/prices`).
+    pub fn with_source(mut self, source: PriceSource, snapshot_root: Option<PathBuf>) -> Self {
+        self.source = source;
+        self.snapshot_root = snapshot_root;
+        self
+    }
+
+    fn snapshot(&self) -> Option<&crate::price_snapshot::Snapshot> {
+        self.snapshot
+            .get_or_init(|| {
+                let root = self.snapshot_root.clone().unwrap_or_else(crate::price_snapshot::default_prices_dir);
+                let (_date, dir) = crate::price_snapshot::newest_snapshot_dir(&root)?;
+                match crate::price_snapshot::Snapshot::load(&dir) {
+                    Ok(s) => {
+                        Some(s)
+                    }
+                    Err(_) => None,
+                }
+            })
+            .as_ref()
+    }
+
+    /// The printings (one for `Lookup::Print`) with their prices, and where they came from.
+    pub fn lookup_with_origin(&self, l: &Lookup) -> std::result::Result<(Vec<PrintPrice>, Origin), PriceError> {
+        if self.source != PriceSource::Api {
+            if let Some(s) = self.snapshot() {
+                let hit = match l {
+                    Lookup::Print(id) => s.print(id),
+                    Lookup::Name(name) => s.by_name(name),
+                };
+                if let Some(prints) = hit {
+                    return Ok((prints, Origin::Snapshot { date: s.date.clone() }));
+                }
+            }
+            if self.source == PriceSource::Local {
+                return Err(PriceError::Other(match self.snapshot() {
+                    Some(s) => format!("not in the local price snapshot of {}", s.date),
+                    None => "no local price snapshot (run scripts/fetch-scryfall-prices.sh)".to_string(),
+                }));
+            }
+        }
+        self.lookup_api(l).map(|p| (p, Origin::Api))
+    }
+
+    /// The printings (one for `Lookup::Print`) with their prices, from the snapshot or the API.
     pub fn lookup(&self, l: &Lookup) -> std::result::Result<Vec<PrintPrice>, PriceError> {
+        self.lookup_with_origin(l).map(|(p, _)| p)
+    }
+
+    fn lookup_api(&self, l: &Lookup) -> std::result::Result<Vec<PrintPrice>, PriceError> {
         if let Some(c) = self.cache.as_deref().and_then(|d| cache_read(d, l, self.ttl)) {
             return Ok(c);
         }
@@ -510,11 +604,11 @@ impl PriceService {
                     silent = true;
                     Err("offline".to_string())
                 } else {
-                    match client.lookup(&job.lookup) {
-                        Ok(prints) => {
+                    match client.lookup_with_origin(&job.lookup) {
+                        Ok((prints, origin)) => {
                             offline_since = None;
                             let scope = if matches!(job.lookup, Lookup::Print(_)) { Scope::Print } else { Scope::AllPrints };
-                            Ok(Report { scope, prints })
+                            Ok(Report { scope, prints, origin: Some(origin) })
                         }
                         Err(e) => {
                             if matches!(e, PriceError::Network(_)) {
@@ -595,12 +689,12 @@ mod tests {
     #[test]
     fn short_usd_for_the_preview() {
         let pp = |usd: Option<f64>, foil: Option<f64>| PrintPrice { id: "x".into(), set: "m10".into(), collector_number: "1".into(), usd, usd_foil: foil, ..Default::default() };
-        assert_eq!(Report { scope: Scope::Print, prints: vec![pp(Some(1.234), Some(5.0))] }.short_usd(), "$1.23");
-        assert_eq!(Report { scope: Scope::Print, prints: vec![pp(None, Some(5.0))] }.short_usd(), "foil $5.00");
-        assert_eq!(Report { scope: Scope::Print, prints: vec![] }.short_usd(), "no price");
-        assert_eq!(Report { scope: Scope::AllPrints, prints: vec![pp(Some(0.25), None), pp(Some(14.99), None), pp(None, None)] }.short_usd(), "$0.25-$14.99");
-        assert_eq!(Report { scope: Scope::AllPrints, prints: vec![pp(Some(2.0), None)] }.short_usd(), "$2.00");
-        assert!(Report { scope: Scope::AllPrints, prints: vec![pp(Some(0.25), None), pp(Some(1.0), None)] }.short_usd().is_ascii());
+        assert_eq!(Report { origin: None, scope: Scope::Print, prints: vec![pp(Some(1.234), Some(5.0))] }.short_usd(), "$1.23");
+        assert_eq!(Report { origin: None, scope: Scope::Print, prints: vec![pp(None, Some(5.0))] }.short_usd(), "foil $5.00");
+        assert_eq!(Report { origin: None, scope: Scope::Print, prints: vec![] }.short_usd(), "no price");
+        assert_eq!(Report { origin: None, scope: Scope::AllPrints, prints: vec![pp(Some(0.25), None), pp(Some(14.99), None), pp(None, None)] }.short_usd(), "$0.25-$14.99");
+        assert_eq!(Report { origin: None, scope: Scope::AllPrints, prints: vec![pp(Some(2.0), None)] }.short_usd(), "$2.00");
+        assert!(Report { origin: None, scope: Scope::AllPrints, prints: vec![pp(Some(0.25), None), pp(Some(1.0), None)] }.short_usd().is_ascii());
     }
 
     #[test]
@@ -647,7 +741,7 @@ mod tests {
 
     #[test]
     fn text_for_one_printing() {
-        let r = |p| Report { scope: Scope::Print, prints: vec![p] };
+        let r = |p| Report { origin: None, scope: Scope::Print, prints: vec![p] };
         assert_eq!(r(pp(Some(1.23), Some(4.56))).text(), "$1.23 (foil $4.56)");
         assert_eq!(r(pp(Some(1.2), None)).text(), "$1.20");
         assert_eq!(r(pp(None, Some(5.78))).text(), "no USD price (foil $5.78)");
@@ -655,12 +749,12 @@ mod tests {
         let mut e = pp(Some(1.0), Some(2.0));
         e.usd_etched = Some(3.5);
         assert_eq!(r(e).text(), "$1.00 (foil $2.00, etched $3.50)");
-        assert_eq!(Report { scope: Scope::Print, prints: vec![] }.text(), "no price found");
+        assert_eq!(Report { origin: None, scope: Scope::Print, prints: vec![] }.text(), "no price found");
     }
 
     #[test]
     fn text_for_a_spread() {
-        let many = |v: Vec<PrintPrice>| Report { scope: Scope::AllPrints, prints: v }.text();
+        let many = |v: Vec<PrintPrice>| Report { origin: None, scope: Scope::AllPrints, prints: v }.text();
         assert_eq!(many(vec![pp(Some(0.25), Some(0.6)), pp(Some(14.99), Some(40.0)), pp(Some(3.0), None)]), "$0.25\u{2013}$14.99 across 3 prints (foil $0.60\u{2013}$40.00)");
         assert_eq!(many(vec![pp(Some(0.25), None), pp(None, None), pp(Some(1.0), None)]), "$0.25\u{2013}$1.00 across 3 prints (2 priced)");
         assert_eq!(many(vec![pp(Some(2.0), None), pp(Some(2.0), None)]), "$2.00 across 2 prints");
@@ -672,13 +766,13 @@ mod tests {
 
     #[test]
     fn json_fields() {
-        let single = Report { scope: Scope::Print, prints: vec![PrintPrice { eur: Some(2.05), tix: Some(0.02), ..pp(Some(2.03), Some(3.03)) }] }.fields();
+        let single = Report { origin: None, scope: Scope::Print, prints: vec![PrintPrice { eur: Some(2.05), tix: Some(0.02), ..pp(Some(2.03), Some(3.03)) }] }.fields();
         assert_eq!(single["scope"], "print");
         assert_eq!(single["usd"], 2.03);
         assert_eq!(single["eur"], 2.05);
         assert_eq!(single["tix"], 0.02);
         assert!(single.get("usd_etched").is_none());
-        let all = Report { scope: Scope::AllPrints, prints: vec![pp(Some(1.0), None), pp(None, Some(3.0)), pp(Some(9.0), None)] }.fields();
+        let all = Report { origin: None, scope: Scope::AllPrints, prints: vec![pp(Some(1.0), None), pp(None, Some(3.0)), pp(Some(9.0), None)] }.fields();
         assert_eq!(all["scope"], "all_prints");
         assert_eq!((all["print_count"].clone(), all["priced_count"].clone()), (json!(3), json!(2)));
         assert_eq!((all["usd_min"].clone(), all["usd_max"].clone()), (json!(1.0), json!(9.0)));
@@ -771,11 +865,11 @@ mod tests {
         };
         let s = stub(route, 2);
         let d = tempfile::tempdir().unwrap();
-        let c = PriceClient::with_base(&s.base, Some(d.path().to_path_buf()), Duration::from_millis(100));
+        let c = PriceClient::with_base(&s.base, Some(d.path().to_path_buf()), Duration::from_millis(100)).with_source(PriceSource::Api, None);
         let l = Lookup::Name("Strix Serenade".into());
         let prints = c.lookup(&l).unwrap();
         assert_eq!(prints.len(), 4);
-        let report = Report { scope: Scope::AllPrints, prints };
+        let report = Report { origin: None, scope: Scope::AllPrints, prints };
         assert_eq!(report.text(), "$1.85\u{2013}$4.77 across 4 prints (3 priced, foil $2.66\u{2013}$13.16)");
         {
             let seen = s.seen.lock().unwrap();
@@ -802,9 +896,9 @@ mod tests {
             }
         };
         let s = stub(route, 3);
-        let c = PriceClient::with_base(&s.base, None, Duration::from_millis(1));
+        let c = PriceClient::with_base(&s.base, None, Duration::from_millis(1)).with_source(PriceSource::Api, None);
         let one = c.lookup(&Lookup::Print("42ac5ac7-b2f9-4e6f-af41-7e42ac816374".into())).unwrap();
-        assert_eq!(Report { scope: Scope::Print, prints: one }.text(), "$2.03 (foil $3.03)");
+        assert_eq!(Report { origin: None, scope: Scope::Print, prints: one }.text(), "$2.03 (foil $3.03)");
         assert!(c.lookup(&Lookup::Name("No Such Card".into())).unwrap().is_empty(), "404 on search = no such card");
         assert!(matches!(c.lookup(&Lookup::Print("x".into())), Err(PriceError::Status(429))));
     }
@@ -815,7 +909,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         drop(l);
-        let c = PriceClient::with_base(&base, None, Duration::from_millis(1));
+        let c = PriceClient::with_base(&base, None, Duration::from_millis(1)).with_source(PriceSource::Api, None);
         assert!(matches!(c.lookup(&Lookup::Name("Fog".into())), Err(PriceError::Network(_))));
         let mut svc = PriceService::start(c);
         for tag in 1..=2 {
@@ -826,5 +920,150 @@ mod tests {
         assert!(done[0].result.is_err() && !done[0].silent, "first failure is reported");
         assert!(done[1].result.is_err() && done[1].silent, "then no more attempts or warnings while offline");
         assert_eq!(svc.pending(), 0);
+    }
+    /// Write a snapshot folder `root/date/prices.jsonl` from Scryfall card objects (as the fetch
+    /// script does: prices lifted out of the `prices` object).
+    fn write_snapshot(root: &std::path::Path, date: &str, cards: &[Value]) {
+        let d = root.join(date);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut out = String::new();
+        for c in cards {
+            let p = c.get("prices").cloned().unwrap_or(json!({}));
+            let g = |k: &str| p.get(k).cloned().unwrap_or(Value::Null);
+            let row = json!({"id": c["id"], "oracle_id": c.get("oracle_id").cloned().unwrap_or(Value::Null), "name": c["name"],
+                "set": c["set"], "collector_number": c["collector_number"], "usd": g("usd"), "usd_foil": g("usd_foil"),
+                "usd_etched": g("usd_etched"), "eur": g("eur"), "eur_foil": g("eur_foil"), "tix": g("tix")});
+            out.push_str(&row.to_string());
+            out.push('\n');
+        }
+        std::fs::write(d.join("prices.jsonl"), out).unwrap();
+    }
+
+    fn fixture_prints() -> Vec<Value> {
+        let mut v = Vec::new();
+        for page in [PAGE1, PAGE2] {
+            let j: Value = serde_json::from_str(page).unwrap();
+            v.extend(j["data"].as_array().unwrap().iter().cloned());
+        }
+        v
+    }
+
+    fn strip_source(mut m: Map<String, Value>) -> Map<String, Value> {
+        m.remove("price_source");
+        m.remove("snapshot_date");
+        m
+    }
+
+    #[test]
+    fn snapshot_parsing_and_newest_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let cards = fixture_prints();
+        write_snapshot(root.path(), "2026-12-01", &cards[..1]);
+        write_snapshot(root.path(), "2026-12-08", &cards);
+        std::fs::create_dir_all(root.path().join(".tmp-2026-12-09.abc")).unwrap(); // unfinished write
+        std::fs::create_dir_all(root.path().join("2026-12-09")).unwrap(); // no prices.jsonl
+        std::fs::create_dir_all(root.path().join("notes")).unwrap();
+        let (date, dir) = crate::price_snapshot::newest_snapshot_dir(root.path()).unwrap();
+        assert_eq!(date, "2026-12-08");
+        let s = crate::price_snapshot::Snapshot::load(&dir).unwrap();
+        assert_eq!(s.len(), 4);
+        assert_eq!(s.date, "2026-12-08");
+        let one = s.print("42ac5ac7-b2f9-4e6f-af41-7e42ac816374").unwrap();
+        assert_eq!((one[0].set.as_str(), one[0].usd, one[0].usd_foil, one[0].tix), ("mh3", Some(2.03), Some(3.03), Some(0.02)));
+        assert!(s.print("nope").is_none());
+        let all = s.by_name("strix serenade").unwrap();
+        assert_eq!(all.len(), 4, "name match is case-insensitive");
+        assert!(all.iter().any(|p| p.usd.is_none() && p.usd_foil == Some(5.78)), "null price stays None");
+        assert!(s.by_name("No Such Card").is_none());
+        assert!(crate::price_snapshot::newest_snapshot_dir(&root.path().join("missing")).is_none());
+    }
+
+    #[test]
+    fn snapshot_answers_match_the_api_path() {
+        let route = |path: &str, base: &str| -> (u16, String) {
+            if path.starts_with("/cards/search") && path.contains("page=2") {
+                (200, PAGE2.to_string())
+            } else if path.starts_with("/cards/search") {
+                (200, PAGE1.replace("http://BASE", base))
+            } else if path == "/cards/42ac5ac7-b2f9-4e6f-af41-7e42ac816374" {
+                (200, CARD.to_string())
+            } else {
+                (404, "{}".into())
+            }
+        };
+        let s = stub(route, 3);
+        let root = tempfile::tempdir().unwrap();
+        let cards = fixture_prints();
+        write_snapshot(root.path(), "2026-12-09", &cards);
+        let api = PriceClient::with_base(&s.base, None, Duration::from_millis(1)).with_source(PriceSource::Api, None);
+        let local = PriceClient::with_base(&s.base, None, Duration::from_millis(1)).with_source(PriceSource::Local, Some(root.path().to_path_buf()));
+        // all printings
+        let l = Lookup::Name("Strix Serenade".into());
+        let (a, oa) = api.lookup_with_origin(&l).unwrap();
+        let (b, ob) = local.lookup_with_origin(&l).unwrap();
+        assert_eq!(oa, Origin::Api);
+        assert_eq!(ob, Origin::Snapshot { date: "2026-12-09".into() });
+        let key = |p: &PrintPrice| p.id.clone();
+        let (mut a2, mut b2) = (a.clone(), b.clone());
+        a2.sort_by_key(key);
+        b2.sort_by_key(key);
+        assert_eq!(a2, b2, "same printings and prices");
+        let fa = Report { origin: Some(oa), scope: Scope::AllPrints, prints: a }.fields();
+        let fb = Report { origin: Some(ob), scope: Scope::AllPrints, prints: b }.fields();
+        assert_eq!(fa["price_source"], json!("api"));
+        assert_eq!(fb["price_source"], json!("snapshot"));
+        assert_eq!(fb["snapshot_date"], json!("2026-12-09"));
+        for k in ["print_count", "priced_count", "usd_min", "usd_max", "usd_foil_min", "usd_foil_max"] {
+            assert_eq!(fa[k], fb[k], "{k}");
+        }
+        // one printing
+        let l = Lookup::Print("42ac5ac7-b2f9-4e6f-af41-7e42ac816374".into());
+        let (a, oa) = api.lookup_with_origin(&l).unwrap();
+        let (b, ob) = local.lookup_with_origin(&l).unwrap();
+        let fa = Report { origin: Some(oa), scope: Scope::Print, prints: a }.fields();
+        let fb = Report { origin: Some(ob), scope: Scope::Print, prints: b }.fields();
+        assert_eq!(strip_source(fa), strip_source(fb));
+    }
+
+    #[test]
+    fn price_source_auto_local_api_and_missing_cards() {
+        let route = |path: &str, _: &str| -> (u16, String) {
+            if path.starts_with("/cards/search") {
+                (200, r#"{"object":"list","has_more":false,"data":[{"id":"api-1","name":"Only Online","set":"x","collector_number":"1","prices":{"usd":"9.99"}}]}"#.into())
+            } else {
+                (404, "{}".into())
+            }
+        };
+        let s = stub(route, 4);
+        let root = tempfile::tempdir().unwrap();
+        write_snapshot(root.path(), "2026-12-09", &fixture_prints());
+        let mk = |src| PriceClient::with_base(&s.base, None, Duration::from_millis(1)).with_source(src, Some(root.path().to_path_buf()));
+        let strix = Lookup::Name("Strix Serenade".into());
+        let online = Lookup::Name("Only Online".into());
+        // auto: in the snapshot -> snapshot, no request
+        let (_, o) = mk(PriceSource::Auto).lookup_with_origin(&strix).unwrap();
+        assert_eq!(o, Origin::Snapshot { date: "2026-12-09".into() });
+        assert_eq!(s.seen.lock().unwrap().len(), 0);
+        // auto: missing from the snapshot -> API
+        let (p, o) = mk(PriceSource::Auto).lookup_with_origin(&online).unwrap();
+        assert_eq!(o, Origin::Api);
+        assert_eq!(p[0].usd, Some(9.99));
+        let n = s.seen.lock().unwrap().len();
+        assert_eq!(n, 1);
+        // local: missing -> error, no request
+        let e = mk(PriceSource::Local).lookup_with_origin(&online).unwrap_err();
+        assert!(e.to_string().contains("not in the local price snapshot of 2026-12-09"), "{e}");
+        assert_eq!(s.seen.lock().unwrap().len(), n);
+        // api: in the snapshot, but the API is used
+        let (_, o) = mk(PriceSource::Api).lookup_with_origin(&strix).unwrap();
+        assert_eq!(o, Origin::Api);
+        // local with no snapshot at all
+        let empty = tempfile::tempdir().unwrap();
+        let c = PriceClient::with_base(&s.base, None, Duration::from_millis(1)).with_source(PriceSource::Local, Some(empty.path().to_path_buf()));
+        let e = c.lookup_with_origin(&strix).unwrap_err();
+        assert!(e.to_string().contains("no local price snapshot"), "{e}");
+        // auto with no snapshot: API
+        let c = PriceClient::with_base(&s.base, None, Duration::from_millis(1)).with_source(PriceSource::Auto, Some(empty.path().to_path_buf()));
+        assert_eq!(c.lookup_with_origin(&online).unwrap().1, Origin::Api);
     }
 }

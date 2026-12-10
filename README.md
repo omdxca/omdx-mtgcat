@@ -411,6 +411,21 @@ Strix Serenade
   between requests (one limiter for the whole process). Answers are cached for 24 h in
   `~/.cache/mtgcat/prices/` (`XDG_CACHE_HOME` is honoured; `--price-cache DIR|none`).
 - **Offline.** A warning on stderr (`mtgcat: no price for X: cannot reach Scryfall ...`, then quiet for
+
+- **Local price snapshots (v0.0.12).** `scripts/fetch-scryfall-prices.sh` downloads all prices at once
+  (Scryfall bulk data `default_cards`) and saves `prices.jsonl` and `meta.json` in
+  `~/.local/share/mtgcat/prices/YYYY-MM-DD/` (local date; `XDG_DATA_HOME` is honoured). `--price`,
+  `--include-price-preview` and `mtgcat price` use the newest snapshot first: a known printing by its
+  Scryfall id, otherwise every printing with that exact name, with the same text and JSON as the API
+  path. The JSON `price` object says where it came from: `"price_source": "snapshot"` with
+  `"snapshot_date": "2026-12-09"`, or `"price_source": "api"`. A card that is not in the snapshot is
+  looked up on the API (and its 24 h cache) as before. `--price-source auto|local|api` (default
+  `auto`): `local` uses only the snapshot (exit status 6 in `mtgcat price` when the card or the
+  snapshot is missing), `api` only the API. The snapshot is read once, on the first price lookup
+  (about 0.13 s, about 60 MB of memory for 120k printings). The snapshot has the printings in
+  `default_cards` (English, plus printings that exist only in another language); Scryfall's search can
+  list a few more, so the per-printing list can differ slightly from the API's. Re-run the script to
+  refresh prices; the same day replaces that day's folder.
   30 s) and no price line; names are unaffected.
 - `mtgcat price "Strix Serenade"` (or a Scryfall card id) does one lookup without the camera, `--json` for
   the event; useful to check what `--price` will show.
@@ -666,6 +681,7 @@ Nothing from Scryfall is shipped in the repo or the package; everything is downl
 | `~/.local/share/mtgcat/images/<bulk>-small.tsv`, `<bulk>.jsonl` | Image manifest and the bulk card list saved by the fetch script | fetch scripts |
 | `~/.local/share/mtgcat/art/art-v1.*` | Picture index (hashes, thumbnails, keypoints, card list) | `mtgcat index build` |
 | `~/.cache/mtgcat/prices/` | `--price` answers, kept 24 h | `--price`, `mtgcat price` |
+| `~/.local/share/mtgcat/prices/YYYY-MM-DD/prices.jsonl`, `meta.json` | Price snapshot: every printing's prices (Scryfall bulk `default_cards`), one folder per download day; mtgcat uses the newest | `scripts/fetch-scryfall-prices.sh` |
 | `~/.local/state/mtgcat/focus.tsv` | Remembered focus per camera | `--focus sweep` |
 
 `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` are honoured. `mtgcat data update` reads Scryfall's
