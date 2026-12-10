@@ -351,6 +351,51 @@ printing). Two ways:
 
 `mtgcat index build` uses `unique_artwork` unless you pass `--bulk default_cards`.
 
+#### Settling ambiguous sets from the card itself (v0.0.13)
+
+When several printings share the art (`ambiguous`), mtgcat looks at the card for what tells the
+candidates apart, and only ever chooses among `set_candidates`:
+
+- **Collector line** (bottom left: `071/261 R` and `MH3 • EN` on 2015-2022 frames, `R 0071` and
+  `MH3 • EN` since 2023; `75/165` at the end of the copyright line on 2003-2014 frames; nothing before
+  8th Edition). Read with tesseract from the card at its full size in the frame, matched against each
+  candidate's printed code and number (The List shows the original set's, promos `pmh3 #71p` show
+  `MH3 071`; O/0, I/1, S/5, B/8, Z/2 confusions allowed). A partial read (only the number, only the
+  code) still rules candidates out. Only tried when the card is at least **700 px tall in the frame**:
+  below that the 1.5 mm line is a few blurred pixels and tesseract reads nothing (`MTGCAT_COLLECTOR_MIN_PX`
+  overrides it, for testing).
+- **Printing marks.** For each pair of candidates whose Scryfall images differ in a few small places
+  (a promo-pack planeswalker stamp, a prerelease date stamp, a white instead of black border, a set
+  symbol), the card is compared with both there; the one that fits at least 2.2 times worse is ruled out.
+  Pairs that differ all over (different scans) or in a mark smaller than about 20 pixels of the 146x204
+  image (The List's corner icon) say nothing. Groups of more than 8 candidates are skipped.
+
+A printing is chosen only when every other candidate is ruled out; a read that contradicts every
+candidate changes nothing (better ambiguous than wrong). Then `set_confidence` is `exact`, `set_exact`
+true, `set`/`collector_number` (and the `--link` page and `--price`) are that printing's, the new field
+`set_resolved_by` says how (`collector_line` or `printing_marks`) and `set_candidates` still lists the
+printings it was chosen from. Text output is `Name (mh3 #71)` as for any exact set. `--no-settle-set`
+turns it off.
+
+It runs only for accepted picture matches with an ambiguous set, on the reading thread (not the
+preview's), at most 3 tries per card and candidate group (a choice, once made, stays for that card).
+Cost per try: about 30 ms (p90 56 ms) for the marks, about 210 ms when the collector line is read.
+`-v` logs each check (`set check ... -> ...`); the run summary counts them.
+
+Measured (`scratch`-built eval, 815 printings from 287 groups of Ryan's ambiguous results, rendered
+from Scryfall large images with camera-like blur, colour, noise, JPEG and outline errors; same
+printings and scans as the index images, so the numbers are optimistic):
+
+| card height in frame (blur sigma) | ambiguous before | settled after | wrong | of which collector line |
+|---|---|---|---|---|
+| 540-680 px (1.4-2.2), the C920 at the usual distance | 710 | 53 (7.5%) | 0 | 0 |
+| 700-850 px (0.9-1.4) | 729 | 159 (21.8%) | 0 | 86 |
+| 850-1000 px (0.6-1.1) | 718 | 210 (29.2%) | 0 | 143 |
+
+On 108 of Ryan's saved scans (540-680 px), 31 ambiguous sets gave 1 settled (Deafening Silence, the
+white-bordered mb2 printing over eld). Most remaining ambiguity is between printings that look the
+same at this resolution (reprints with the same frame, The List).
+
 ### Scryfall link (`--link`, off by default, v0.0.3)
 
 `--link` appends the card's Scryfall page to each name and adds `scryfall_uri` to JSON:
@@ -703,6 +748,10 @@ All three are the same script with different defaults (`-b` bulk type, `-s` size
 `-o DIR`, `-j N` parallel downloads (default 8), `-n N` (first N images, for a test). They use Scryfall's
 bulk data instead of per-card API calls; images come from `cards.scryfall.io`. Safe to stop and re-run:
 files already on disk are skipped. They need `curl`, `jq`, `xargs` and `gzip`.
+
+Other scripts: `scripts/mp4-to-gif.sh INPUT.mp4 [OUTPUT.gif]` turns a screen recording into a gif
+for the README demo (two ffmpeg passes with a palette from the video; `-w` width, `-f` fps, `-s`/`-t`
+start and duration, `-S` speed; `-h` for all options; needs `ffmpeg`).
 
 ## Build / install / package
 

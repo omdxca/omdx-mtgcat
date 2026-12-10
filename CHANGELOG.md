@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.13 (2026-12-09)
+
+- **Ambiguous sets settled from the card itself.** With `--set`, when several printings share the art,
+  mtgcat now reads what tells them apart, choosing only among `set_candidates`: the collector line
+  (number and set code, read with tesseract when the card is at least 700 px tall in the frame; partial
+  reads count) and printing marks (where two candidates' images differ in a few small places: promo
+  stamps, border colour, set symbol). A printing is chosen only when every other candidate is ruled
+  out; then `set_confidence` is `exact`, the price and link use that printing, and the new JSON field
+  `set_resolved_by` is `collector_line` or `printing_marks` (`set_candidates` keeps the list it was
+  chosen from). `--no-settle-set` turns it off. Synthetic test (815 printings from 287 groups of real
+  ambiguous results): settled 7.5% at camera distance (540-680 px), 21.8% at 700-850 px and 29.2% at
+  850-1000 px, none wrong; about 30 ms per check, 210 ms with the collector line, at most 3 checks per
+  card. Set-symbol comparison against Scryfall's symbol files was not added (the symbol is too small at
+  camera distance; the image comparison already covers symbol differences it can see).
+- New `scripts/mp4-to-gif.sh`: converts a video (e.g. a screen recording) into a gif for the README demo.
+
 ## 0.0.12 (2026-12-09)
 
 - **Price snapshots: all prices downloaded once, used offline.** New `scripts/fetch-scryfall-prices.sh`

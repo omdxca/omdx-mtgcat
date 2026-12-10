@@ -27,8 +27,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Below this card height in the camera frame (pixels) the collector line is a few blurred pixels
-/// high and tesseract reads nothing useful (measured: see the v0.0.13 notes in the README).
-pub const MIN_CARD_PX_FOR_OCR: f32 = 850.0;
+/// high and tesseract reads nothing useful. Measured on synthetic camera images (v0.0.13): at
+/// 540-680 px (blur sigma 1.4-2.2, where a C920 at the usual distance is) the line settled no card
+/// and cost about 170 ms; at 700-850 px it settled 86 of 729 ambiguous cards, none wrong.
+pub const MIN_CARD_PX_FOR_OCR: f32 = 700.0;
 
 /// [`MIN_CARD_PX_FOR_OCR`], or `MTGCAT_COLLECTOR_MIN_PX` from the environment (for testing; 0 =
 /// always try, a huge value = never).
@@ -402,9 +404,6 @@ impl Group {
         };
         for (i, j, m) in &self.pairs {
             let (ei, ej) = (err(*i, m, &mut fits), err(*j, m, &mut fits));
-            if std::env::var_os("MTGCAT_SETTLE_DEBUG").is_some() {
-                eprintln!("SETTLEPAIR {i} {j} {ei:.4} {ej:.4} {}", m.len());
-            }
             if ei >= RATIO * ej {
                 out[*i] = true;
             } else if ej >= RATIO * ei {
