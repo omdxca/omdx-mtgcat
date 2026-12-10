@@ -13,10 +13,14 @@ pub const CARD_H: u32 = 880;
 
 /// Warp the quad to a flat 630x880 card (10 px per mm).
 pub fn warp_card(frame: &RgbImage, q: &Quad) -> Option<RgbImage> {
-    let to = [(0.0, 0.0), (CARD_W as f32, 0.0), (CARD_W as f32, CARD_H as f32), (0.0, CARD_H as f32)];
+    warp_card_sized(frame, q, CARD_W, CARD_H)
+}
+/// Warp the quad to a flat `w`x`h` card (saved scan images: the card's size in the frame).
+pub fn warp_card_sized(frame: &RgbImage, q: &Quad, w: u32, h: u32) -> Option<RgbImage> {
+    let to = [(0.0, 0.0), (w as f32, 0.0), (w as f32, h as f32), (0.0, h as f32)];
     // Forward map frame quad -> flat card; warp_into inverts it per output pixel.
     let p = Projection::from_control_points(*q, to)?;
-    let mut out = RgbImage::new(CARD_W, CARD_H);
+    let mut out = RgbImage::new(w, h);
     warp_into(frame, p, Interpolation::Bilinear, Border::Constant(image::Rgb([0, 0, 0])), &mut out);
     Some(out)
 }
@@ -37,6 +41,15 @@ impl Orient {
             Orient::Rot180 => imageops::rotate180(card),
             Orient::MirrorH => imageops::flip_horizontal(card),
             Orient::MirrorV => imageops::flip_vertical(card),
+        }
+    }
+    /// The orientation with this `name()` (upright for anything else).
+    pub fn from_name(s: &str) -> Orient {
+        match s {
+            "rot180" => Orient::Rot180,
+            "mirror-h" => Orient::MirrorH,
+            "mirror-v" => Orient::MirrorV,
+            _ => Orient::Upright,
         }
     }
     pub fn name(self) -> &'static str {

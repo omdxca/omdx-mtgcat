@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ryan Warren
 // See LICENSE and NOTICE for details.
 
-//! `--multiple-cards`: every card in view, each followed on its own.
+//! `--max-card-count K>=2`: every card in view, each followed on its own.
 //!
 //! Each frame the detector follows the outlines of the cards seen in the previous frame (cheap)
 //! and, every second or when a card was lost, searches the whole frame for new ones. Detections
@@ -171,6 +171,7 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
             return Ok(5);
         }
         let Some(Frame { img, t, label }) = src.next_frame()? else { break };
+        p.shots.new_frame();
         if let Some(pc) = prices.as_mut() {
             for (session, _name, text) in pc.poll(out)? {
                 if let Some(s) = slots.iter_mut().find(|s| s.session == session) {
@@ -204,7 +205,7 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                 last_full = t;
             }
             let prevs: Vec<Quad> = slots.iter().map(|s| s.quad).collect();
-            detect::detect_multi(&img, &dcfg, &prevs, full, a.max_cards).into_iter().map(|d| d.quad).collect()
+            detect::detect_multi(&img, &dcfg, &prevs, full, a.max_card_count as usize).into_iter().map(|d| d.quad).collect()
         };
         if a.verbose >= 2 {
             eprintln!("mtgcat: detect {} card(s) in {} ms", dets.len(), t0.elapsed().as_millis());
@@ -224,7 +225,7 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
             let si = match m[di] {
                 Some(si) => si,
                 None => {
-                    if slots.len() >= a.max_cards {
+                    if slots.len() >= a.max_card_count as usize {
                         continue;
                     }
                     next_track += 1;
@@ -297,8 +298,16 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                 s.state = PState::Reading;
             }
         }
+        if p.scans.is_some() {
+            for s in slots.iter().filter(|s| s.seen_now && s.session != 0) {
+                if let Some(c) = &s.card {
+                    p.shots.seen(s.session, &img, &s.quad, c);
+                }
+            }
+        }
         for si in gone.into_iter().rev() {
             let s = slots.remove(si);
+            p.shots.forget(s.session);
             if let Some(u) = unique.as_deref_mut() {
                 u.end_session(s.session);
             }
@@ -374,7 +383,14 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
             let (session, printed) = (s.session, s.stream.voter.emitted().is_some());
             let got = p.read_any(&card, crosscheck);
             p.debug_save(&card, got.first());
+            if p.scans.is_some() {
+                p.shots.read(session, &img, &s.quad, &card);
+            }
+            let vlm_before = p.vlm_busy();
             p.submit_vlm(&card, session, printed);
+            if p.scans.is_some() && !vlm_before && p.vlm_busy() {
+                p.shots.vlm_sent(session, &img, &s.quad, &card);
+            }
             atts.extend(got.into_iter().map(|g| (session, g)));
             if !live {
                 atts.extend(p.poll_vlm_any(true));
@@ -471,6 +487,7 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
             } else {
                 p.stats.corrected += 1;
             }
+            crate::pipeline::save_scan(p, &mut rec, Some(track), att.read.as_ref().is_some_and(|r| r.reader == "vlm"));
             out.emit(&rec)?;
             crate::pipeline::note_printed(p, &rec, previous.as_deref());
             if a.once {
@@ -490,6 +507,17 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn max_card_count_caps_the_cards_kept() {
+        // four separate card-shaped outlines, best-scoring first
+        let cands: Vec<(Quad, f32)> = (0..4).map(|i| (rect(i as f32 * 100.0, 0.0, 63.0, 88.0), 2.0 - i as f32 * 0.1)).collect();
+        for k in 1..=5usize {
+            let got = detect::select_cards(&cands, k);
+            assert_eq!(got.len(), k.min(4), "K = {k}");
+            assert_eq!(got, (0..k.min(4)).collect::<Vec<_>>(), "best-scoring first");
+        }
+    }
+
     fn detections_match_the_nearest_card_of_similar_size() {
         let slots = vec![rect(0.0, 0.0, 63.0, 88.0), rect(100.0, 0.0, 63.0, 88.0)];
         // moved a little, in the other order, plus a new card far away

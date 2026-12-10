@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Ryan Warren
 # See LICENSE and NOTICE for details.
 
-"""Synthetic multi-card scenes for --multiple-cards tests.
+"""Synthetic multi-card scenes for multi-card tests (--max-card-count K>=2).
 
 Composes the Scryfall card images in samples/scryfall/ (see expected.tsv there) onto
 1920x1080 backgrounds and writes samples/multi/:

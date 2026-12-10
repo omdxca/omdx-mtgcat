@@ -90,7 +90,7 @@ pub struct Unique {
     /// Names with at least one seen key (for name-only lookups).
     names: HashSet<String>,
     /// The key this run printed for each card session in view (one with a single card; one per
-    /// tracked card with --multiple-cards); missing when that session printed nothing.
+    /// tracked card with --max-card-count K>=2); missing when that session printed nothing.
     session_keys: HashMap<u64, Key>,
     pub suppressed: u64,
     pub preloaded: usize,
@@ -132,7 +132,7 @@ impl Unique {
         self.session_keys.clear();
     }
 
-    /// One tracked card's session ended (--multiple-cards).
+    /// One tracked card's session ended (--max-card-count K>=2).
     pub fn end_session(&mut self, session: u64) {
         self.session_keys.remove(&session);
     }

@@ -60,16 +60,30 @@ pub struct DetectConfig {
     pub max_lines: usize,
     /// Pick the outlines to refine one region at a time (several cards), instead of the overall best.
     pub refine_spread: bool,
+    /// How much shorter than 63:88 an outline may look (fraction of its height) because the
+    /// card leans back from the camera, e.g. standing in a row against a wall or a sheet of
+    /// paper; also allows the matching keystone (top narrower than the bottom). 0 = flat cards only.
+    pub lean: f32,
+    /// Low-contrast fallback: after the normal search, look again in a contrast-equalized copy
+    /// of the frame (CLAHE), so a black border on a dark mat or a white border on white paper
+    /// still leaves an edge, but only where the normal search found no card, and with stricter
+    /// acceptance. Tracking retries on that copy when the normal edges lose a card. The
+    /// detector's private copy only: OCR, picture matching and the preview see the frame as captured.
+    pub clahe: bool,
+    /// `lean` used by the fallback search.
+    pub fallback_lean: f32,
+    /// Extra total score a fallback outline needs over `min_total`; it also always needs `min_struct`.
+    pub fallback_margin: f32,
 }
 
 impl Default for DetectConfig {
     fn default() -> Self {
-        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, track_min_edge: 0.35, track_min_struct: 0.35, min_total: 0.8, min_struct: 0.4, sure_total: 0.9, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0, max_area_frac: 0.95, max_lines: 20, refine_spread: false }
+        DetectConfig { work_width: 640, pool: 4000, refine: 40, skew_weight: 0.5, track_min_edge: 0.35, track_min_struct: 0.35, min_total: 0.8, min_struct: 0.4, sure_total: 0.9, min_area_frac: 0.03, aspect_tol: 0.10, struct_weight: 1.0, area_weight: 0.15, canny_lo: 25.0, max_area_frac: 0.95, max_lines: 20, refine_spread: false, lean: 0.1, clahe: true, fallback_lean: 0.2, fallback_margin: 0.1 }
     }
 }
 
 impl DetectConfig {
-    /// Settings for `--multiple-cards`: smaller cards allowed (a 3x3 binder page fills about
+    /// Settings for `--max-card-count K>=2`: smaller cards allowed (a 3x3 binder page fills about
     /// 8% of the frame per card), more lines and refinements so every card gets its share.
     /// Following a card from frame to frame asks for a strong outline but less inner structure
     /// than the single-card follow: the outline passed the full search once already, and a
@@ -304,7 +318,14 @@ fn candidates_from_edges(edges: &GrayImage, cfg: &DetectConfig, out: &mut Vec<(Q
 }
 
 /// Convex with all turns the same way and no very sharp corner.
+#[cfg(test)]
 fn is_convex(q: &Quad) -> bool {
+    is_convex_k(q, 0.75)
+}
+
+/// Convex, no very sharp corner, and opposite sides about the same length: the top/bottom
+/// ratio within `k`..1/`k`, left/right within 0.75..1.33.
+fn is_convex_k(q: &Quad, k: f32) -> bool {
     let mut sign = 0.0f32;
     for i in 0..4 {
         let (a, b, c) = (q[i], q[(i + 1) % 4], q[(i + 2) % 4]);
@@ -324,13 +345,54 @@ fn is_convex(q: &Quad) -> bool {
     // opposite sides of a (mildly tilted) card are about the same length
     let r1 = dist(q[0], q[1]) / dist(q[3], q[2]).max(1e-3);
     let r2 = dist(q[0], q[3]) / dist(q[1], q[2]).max(1e-3);
-    (0.75..1.33).contains(&r1) && (0.75..1.33).contains(&r2)
+    (k..1.0 / k).contains(&r1) && (0.75..1.33).contains(&r2)
 }
 
 /// The quad's side ratio matches a card or one of its inner boxes.
 fn ratio_matches(q: &Quad, cfg: &DetectConfig) -> bool {
     let r = quad_ratio(q);
-    roles().iter().any(|role| (r / role.ratio - 1.0).abs() <= cfg.aspect_tol)
+    roles().iter().any(|role| role_ratio_ok(r, role, cfg, 1.0))
+}
+
+/// Long/short ratio `r` fits box `role`, within `cfg.aspect_tol * slack`. A card leaning back
+/// (`cfg.lean`) looks shorter: a portrait box's ratio drops, a landscape box's ratio grows.
+fn role_ratio_ok(r: f32, role: &Role, cfg: &DetectConfig, slack: f32) -> bool {
+    let t = cfg.aspect_tol * slack;
+    let x = r / role.ratio;
+    if role.landscape {
+        x >= 1.0 - t && x <= (1.0 + t) / (1.0 - cfg.lean)
+    } else {
+        x >= 1.0 - t - cfg.lean && x <= 1.0 + t
+    }
+}
+
+/// Height/width of an outline fits a card (63:88), allowing for `cfg.lean`.
+fn aspect_ok(q: &Quad, cfg: &DetectConfig) -> bool {
+    let x = quad_aspect(q) / CARD_ASPECT;
+    x >= 1.0 - cfg.aspect_tol - cfg.lean && x <= 1.0 + cfg.aspect_tol
+}
+
+/// The outline only fits a card thanks to `cfg.lean` (shorter than 63:88 allows, or more
+/// keystone than a flat card shows). Such an outline must lie wholly in the frame: a card cut
+/// off by the frame edge has no known height, and a short piece of it would pass for a leaning card.
+fn leans(q: &Quad, cfg: &DetectConfig) -> bool {
+    let r1 = dist(q[0], q[1]) / dist(q[3], q[2]).max(1e-3);
+    cfg.lean > 0.0 && (quad_aspect(q) / CARD_ASPECT < 1.0 - cfg.aspect_tol || !(0.75..1.33).contains(&r1))
+}
+
+fn in_frame(q: &Quad, w: f32, h: f32) -> bool {
+    q.iter().all(|p| p.0 >= 0.0 && p.1 >= 0.0 && p.0 <= w && p.1 <= h)
+}
+
+/// In the frame and clear of its edges (0.5%): a card running off the frame has a side on the edge.
+fn clear_of_edges(q: &Quad, w: f32, h: f32) -> bool {
+    let (mx, my) = (0.005 * w, 0.005 * h);
+    q.iter().all(|p| p.0 >= mx && p.1 >= my && p.0 <= w - mx && p.1 <= h - my)
+}
+
+/// `is_convex`, with the wider top/bottom keystone of a leaning card when `cfg.lean` > 0.
+fn shape_ok(q: &Quad, cfg: &DetectConfig) -> bool {
+    is_convex_k(q, if cfg.lean > 0.0 { 0.68 } else { 0.75 })
 }
 
 /// Fraction of points on segment p-q that lie on an edge (0 if mostly off-frame).
@@ -553,7 +615,7 @@ fn candidates_from_lines(edges: &GrayImage, support_map: &GrayImage, cfg: &Detec
                     }
                     let q = order_portrait(pts);
                     let area = poly_area(&q) / frame_area;
-                    if area < cfg.min_area_frac || area > 0.9 || (quad_aspect(&q) / CARD_ASPECT - 1.0).abs() > cfg.aspect_tol {
+                    if area < cfg.min_area_frac || area > 0.9 || !aspect_ok(&q, cfg) {
                         continue;
                     }
                     // sides: a-b (h1), b-c (vert j), d-a (vert i); c-d is predicted
@@ -581,6 +643,102 @@ struct Maps {
     blurred: GrayImage,
     raw: GrayImage,
     support: GrayImage,
+    /// grayscale working image, for the low-contrast maps
+    gray: GrayImage,
+    /// low-contrast maps, made on first use (fallback search, tracking retry)
+    lc: std::cell::OnceCell<LcMaps>,
+}
+
+/// Edge maps of the contrast-equalized frame: CLAHE edges added to the normal ones.
+struct LcMaps {
+    eq: GrayImage,
+    raw: GrayImage,
+    support: GrayImage,
+}
+
+impl Maps {
+    fn lc(&self, cfg: &DetectConfig) -> &LcMaps {
+        self.lc.get_or_init(|| {
+            let eq = imageproc::filter::gaussian_blur_f32(&clahe(&self.gray, 8, 3.0), 1.2);
+            let mut raw = imageproc::edges::canny(&eq, cfg.canny_lo, cfg.canny_lo * 3.0);
+            for (a, b) in raw.pixels_mut().zip(self.raw.pixels()) {
+                a.0[0] = a.0[0].max(b.0[0]);
+            }
+            let support = imageproc::morphology::dilate(&raw, Norm::LInf, 2);
+            if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
+                let _ = eq.save(format!("{d}/clahe.png"));
+                let _ = support.save(format!("{d}/support-lc.png"));
+            }
+            LcMaps { eq, raw, support }
+        })
+    }
+}
+
+/// The edge maps one search runs on.
+struct EdgeSet<'a> {
+    /// images traced for contours, with their Canny thresholds
+    contour: Vec<(&'a GrayImage, f32, f32)>,
+    raw: &'a GrayImage,
+    support: &'a GrayImage,
+    /// outlines (working pixels) blanked from the contour and line inputs
+    mask: Vec<Quad>,
+}
+
+/// Contrast-limited adaptive histogram equalization: each of `tiles` x `tiles` regions gets
+/// its own histogram equalization (each bin clipped at `clip` times the mean bin, the excess
+/// spread over all bins), blended bilinearly between tile centres. Dark-on-dark and
+/// light-on-light steps are stretched; flat regions stay flat (the clip limits noise gain).
+pub fn clahe(g: &GrayImage, tiles: u32, clip: f32) -> GrayImage {
+    let (w, h) = g.dimensions();
+    let (tw, th) = (w.div_ceil(tiles), h.div_ceil(tiles));
+    let mut luts = vec![[0u8; 256]; (tiles * tiles) as usize];
+    for ty in 0..tiles {
+        for tx in 0..tiles {
+            let mut hist = [0u32; 256];
+            let (x0, y0) = (tx * tw, ty * th);
+            let (x1, y1) = ((x0 + tw).min(w), (y0 + th).min(h));
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    hist[g.get_pixel(x, y).0[0] as usize] += 1;
+                }
+            }
+            let n = ((x1.saturating_sub(x0)) * (y1.saturating_sub(y0))).max(1);
+            let limit = ((clip * n as f32 / 256.0) as u32).max(1);
+            let mut excess = 0;
+            for b in hist.iter_mut() {
+                if *b > limit {
+                    excess += *b - limit;
+                    *b = limit;
+                }
+            }
+            let add = excess / 256;
+            let mut cdf = 0u32;
+            let lut = &mut luts[(ty * tiles + tx) as usize];
+            for (i, b) in hist.iter().enumerate() {
+                cdf += b + add;
+                lut[i] = ((cdf as f32 * 255.0 / n as f32).round()).min(255.0) as u8;
+            }
+        }
+    }
+    let mut out = GrayImage::new(w, h);
+    for y in 0..h {
+        let fy = (y as f32 + 0.5) / th as f32 - 0.5;
+        let ty0 = fy.floor().clamp(0.0, (tiles - 1) as f32) as u32;
+        let ty1 = (ty0 + 1).min(tiles - 1);
+        let ay = (fy - ty0 as f32).clamp(0.0, 1.0);
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) / tw as f32 - 0.5;
+            let tx0 = fx.floor().clamp(0.0, (tiles - 1) as f32) as u32;
+            let tx1 = (tx0 + 1).min(tiles - 1);
+            let ax = (fx - tx0 as f32).clamp(0.0, 1.0);
+            let v = g.get_pixel(x, y).0[0] as usize;
+            let l = |tx: u32, ty: u32| luts[(ty * tiles + tx) as usize][v] as f32;
+            let top = l(tx0, ty0) * (1.0 - ax) + l(tx1, ty0) * ax;
+            let bot = l(tx0, ty1) * (1.0 - ax) + l(tx1, ty1) * ax;
+            out.put_pixel(x, y, image::Luma([(top * (1.0 - ay) + bot * ay).round() as u8]));
+        }
+    }
+    out
 }
 
 fn maps(frame: &RgbImage, cfg: &DetectConfig) -> Maps {
@@ -616,17 +774,29 @@ fn maps(frame: &RgbImage, cfg: &DetectConfig) -> Maps {
         let _ = support.save(format!("{d}/support.png"));
     }
     let (sw, sh) = (small.width() as f32, small.height() as f32);
-    Maps { scale, sw, sh, frame_area: sw * sh, blurred, raw, support }
+    Maps { scale, sw, sh, frame_area: sw * sh, blurred, raw, support, gray, lc: std::cell::OnceCell::new() }
 }
 
 /// Tracking: the outline `p` (frame pixels) from the previous frame, snapped onto this
 /// frame's edges, when it still looks like a card. Returns the outline (working pixels),
 /// its area fraction and its score.
 fn track_one(m: &Maps, cfg: &DetectConfig, p: &Quad) -> Option<(Quad, f32, f32)> {
-    let q = refine(&m.support, &p.map(|(x, y)| (x * m.scale, y * m.scale)));
-    if is_convex(&q) && (quad_aspect(&q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol {
-        let e = quad_score(&m.support, &q);
-        let st = LAYOUTS.iter().map(|l| structure_support(&m.support, &q, l)).fold(0.0, f32::max);
+    track_on(m, &m.support, cfg, p).or_else(|| {
+        // a low-contrast card: its outline may only show in the equalized edges
+        if cfg.clahe {
+            let c = DetectConfig { lean: cfg.lean.max(cfg.fallback_lean), ..*cfg };
+            track_on(m, &m.lc(cfg).support, &c, p).filter(|t| in_frame(&t.0, m.sw, m.sh))
+        } else {
+            None
+        }
+    })
+}
+
+fn track_on(m: &Maps, support: &GrayImage, cfg: &DetectConfig, p: &Quad) -> Option<(Quad, f32, f32)> {
+    let q = refine(support, &p.map(|(x, y)| (x * m.scale, y * m.scale)));
+    if shape_ok(&q, cfg) && aspect_ok(&q, cfg) {
+        let e = quad_score(support, &q);
+        let st = LAYOUTS.iter().map(|l| structure_support(support, &q, l)).fold(0.0, f32::max);
         if std::env::var_os("MTGCAT_DEBUG_TRACK").is_some() {
             eprintln!("track_one: edge {e:.3} struct {st:.3} total {:.3} at {:?}", e + cfg.struct_weight * st, q.map(|p| ((p.0 / m.scale) as i32, (p.1 / m.scale) as i32)));
         }
@@ -640,25 +810,86 @@ fn track_one(m: &Maps, cfg: &DetectConfig, p: &Quad) -> Option<(Quad, f32, f32)>
 /// Full search: every plausible card outline (working pixels) that passes the score
 /// thresholds, best first, as (outline, area fraction, total score).
 fn search(m: &Maps, cfg: &DetectConfig, prev: Option<&Quad>) -> Vec<(Quad, f32, f32)> {
+    let es = EdgeSet { contour: vec![(&m.blurred, 20.0, 60.0), (&m.blurred, 40.0, 120.0)], raw: &m.raw, support: &m.support, mask: vec![] };
+    search_in(m, &es, cfg, prev, &[])
+}
+
+/// Clear `img` inside outline `q`, grown by 4% about its centre.
+fn blank(img: &mut GrayImage, q: &Quad) {
+    let (cx, cy) = (q.iter().map(|p| p.0).sum::<f32>() / 4.0, q.iter().map(|p| p.1).sum::<f32>() / 4.0);
+    let g = q.map(|p| (cx + (p.0 - cx) * 1.04, cy + (p.1 - cy) * 1.04));
+    let b = bbox(&g);
+    let (w, h) = img.dimensions();
+    let inside = |x: f32, y: f32| {
+        let mut sign = 0.0f32;
+        for i in 0..4 {
+            let (a, c) = (g[i], g[(i + 1) % 4]);
+            let s = ((c.0 - a.0) * (y - a.1) - (c.1 - a.1) * (x - a.0)).signum();
+            if sign == 0.0 {
+                sign = s;
+            } else if s != sign {
+                return false;
+            }
+        }
+        true
+    };
+    for y in (b.1.max(0.0) as u32)..(b.3.max(0.0) as u32).min(h) {
+        for x in (b.0.max(0.0) as u32)..(b.2.max(0.0) as u32).min(w) {
+            if inside(x as f32, y as f32) {
+                img.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+    }
+}
+
+/// Low-contrast fallback search (`cfg.clahe`): the equalized edges, `fallback_lean`, only
+/// outside `taken` (outlines of cards already found, working pixels, blanked from the edges
+/// the candidates come from), stricter acceptance.
+fn search_fallback(m: &Maps, cfg: &DetectConfig, prev: Option<&Quad>, taken: &[Quad]) -> Vec<(Quad, f32, f32)> {
+    let lc = m.lc(cfg);
+    let es = EdgeSet { contour: vec![(&lc.eq, 40.0, 120.0)], raw: &lc.raw, support: &lc.support, mask: taken.to_vec() };
+    let c = DetectConfig { lean: cfg.lean.max(cfg.fallback_lean), min_total: cfg.min_total + cfg.fallback_margin, sure_total: f32::INFINITY, ..*cfg };
+    let boxes: Vec<_> = taken.iter().map(bbox).collect();
+    // A low-contrast card counts only when it is wholly in view: with one side cut off by the
+    // frame edge, texture (wood grain, cloth) equalized into strong lines can pass for one.
+    search_in(m, &es, &c, prev, &boxes).into_iter().filter(|f| in_frame(&f.0, m.sw, m.sh)).collect()
+}
+
+fn search_in(m: &Maps, es: &EdgeSet, cfg: &DetectConfig, prev: Option<&Quad>, taken: &[(f32, f32, f32, f32)]) -> Vec<(Quad, f32, f32)> {
     let (scale, sw, sh, frame_area) = (m.scale, m.sw, m.sh, m.frame_area);
-    let support_map = &m.support;
+    let support_map = es.support;
+    let prof = std::env::var_os("MTGCAT_PROFILE").is_some();
+    let tp = std::time::Instant::now();
     let mut cands = Vec::new();
-    for (lo, hi) in [(20.0, 60.0), (40.0, 120.0)] {
-        let edges = imageproc::edges::canny(&m.blurred, lo, hi);
+    for &(img, lo, hi) in &es.contour {
+        let mut edges = imageproc::edges::canny(img, lo, hi);
+        for q in &es.mask {
+            blank(&mut edges, q);
+        }
         let edges = imageproc::morphology::dilate(&edges, Norm::LInf, 1);
         if let Ok(d) = std::env::var("MTGCAT_DEBUG_EDGES") {
             let _ = edges.save(format!("{d}/edges-{lo}.png"));
         }
         candidates_from_edges(&edges, cfg, &mut cands);
     }
-    candidates_from_lines(&m.raw, support_map, cfg, &mut cands);
+    let t_contours = tp.elapsed();
+    if es.mask.is_empty() {
+        candidates_from_lines(es.raw, support_map, cfg, &mut cands);
+    } else {
+        let mut raw = es.raw.clone();
+        for q in &es.mask {
+            blank(&mut raw, q);
+        }
+        candidates_from_lines(&raw, support_map, cfg, &mut cands);
+    }
+    let t_lines = tp.elapsed();
     // Expand inner-box candidates to the outlines they imply.
     let all_roles = roles();
     let mut hyps: Vec<Quad> = Vec::new();
     for (q, _) in &cands {
         let r = quad_ratio(q);
         for (i, role) in all_roles.iter().enumerate() {
-            if (r / role.ratio - 1.0).abs() > cfg.aspect_tol * 1.2 {
+            if !role_ratio_ok(r, role, cfg, 1.2) {
                 continue;
             }
             if i == 0 {
@@ -672,11 +903,13 @@ fn search(m: &Maps, cfg: &DetectConfig, prev: Option<&Quad>) -> Vec<(Quad, f32, 
     // (a card may run off the bottom or a side a little).
     hyps.retain(|o| {
         let a = poly_area(o) / frame_area;
-        is_convex(o)
+        shape_ok(o, cfg)
             && a >= cfg.min_area_frac
             && a <= cfg.max_area_frac
-            && (quad_aspect(o) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol
+            && aspect_ok(o, cfg)
             && o.iter().all(|p| p.0 > -0.12 * sw && p.0 < 1.12 * sw && p.1 > -0.12 * sh && p.1 < 1.2 * sh)
+            && taken.iter().all(|t| overlap_small(t, &bbox(o)) <= 0.25)
+            && (!leans(o, cfg) || clear_of_edges(o, sw, sh))
     });
     // Edge score, then de-duplicate near-identical outlines.
     let t0 = std::time::Instant::now();
@@ -697,7 +930,9 @@ fn search(m: &Maps, cfg: &DetectConfig, prev: Option<&Quad>) -> Vec<(Quad, f32, 
         let st = LAYOUTS.iter().map(|l| structure_support(support_map, q, l)).fold(0.0, f32::max);
         let near_prev = prev.map_or(false, |p| (0..4).all(|i| dist((p[i].0 * scale, p[i].1 * scale), q[i]) < sw * 0.035));
         // keystone: opposite sides of a card facing the camera are nearly equal
-        let skew = (dist(q[0], q[1]) / dist(q[3], q[2]).max(1e-3)).ln().abs() + (dist(q[0], q[3]) / dist(q[1], q[2]).max(1e-3)).ln().abs();
+        // (a leaning card's top is narrower: that much keystone is free when cfg.lean > 0)
+        let tb = (dist(q[0], q[1]) / dist(q[3], q[2]).max(1e-3)).ln().abs();
+        let skew = (tb - if cfg.lean > 0.0 { 0.15 } else { 0.0 }).max(0.0) + (dist(q[0], q[3]) / dist(q[1], q[2]).max(1e-3)).ln().abs();
         let total = e + cfg.struct_weight * st + cfg.area_weight * a.min(1.0).sqrt() - cfg.skew_weight * skew - if landscape(q) { 0.1 } else { 0.0 } + if near_prev { 0.05 } else { 0.0 };
         (total, st)
     };
@@ -742,7 +977,7 @@ fn search(m: &Maps, cfg: &DetectConfig, prev: Option<&Quad>) -> Vec<(Quad, f32, 
     let refined: Vec<(Quad, f32, f32, f32, f32)> = to_refine
         .iter()
         .map(|q| refine(support_map, q))
-        .filter(|q| is_convex(q) && (quad_aspect(q) / CARD_ASPECT - 1.0).abs() <= cfg.aspect_tol)
+        .filter(|q| shape_ok(q, cfg) && aspect_ok(q, cfg) && taken.iter().all(|t| overlap_small(t, &bbox(q)) <= 0.25) && (!leans(q, cfg) || clear_of_edges(q, sw, sh)))
         .map(|q| {
             let e = quad_score(support_map, &q);
             let (total, st) = total_of(&q, e);
@@ -750,6 +985,9 @@ fn search(m: &Maps, cfg: &DetectConfig, prev: Option<&Quad>) -> Vec<(Quad, f32, 
         })
         .collect();
     scored.extend(refined);
+    if prof {
+        eprintln!("profile: contours {:?} lines {:?} score+refine {:?} cands {} taken {}", t_contours, t_lines - t_contours, tp.elapsed() - t_lines, cands.len(), taken.len());
+    }
     scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
     if std::env::var("MTGCAT_DEBUG_EDGES").is_ok() {
         eprintln!("scored {} distinct outlines in {:?}", n_uniq, t0.elapsed());
@@ -771,7 +1009,9 @@ pub fn detect(frame: &RgbImage, cfg: &DetectConfig, prev: Option<&Quad>) -> Opti
             return Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: area });
         }
     }
-    let (q, area, _) = search(&m, cfg, prev).into_iter().next()?;
+    let best = search(&m, cfg, prev).into_iter().next();
+    let best = if best.is_none() && cfg.clahe { search_fallback(&m, cfg, prev, &[]).into_iter().next() } else { best };
+    let (q, area, _) = best?;
     let quad = q.map(|(x, y)| (x / m.scale, y / m.scale));
     Some(Detection { aspect: quad_aspect(&quad), quad, area_frac: area })
 }
@@ -836,7 +1076,7 @@ pub fn select_cards(cands: &[(Quad, f32)], max: usize) -> Vec<usize> {
     out
 }
 
-/// Every card in the frame (`--multiple-cards`), in full-frame coordinates.
+/// Every card in the frame (`--max-card-count K>=2`), in full-frame coordinates.
 /// `prevs`: the outlines of the cards tracked in the previous frame. Unless `full` (or there is
 /// nothing to track), only those are followed (about 50 ms at 1080p); the full search (0.4-0.7 s)
 /// finds new cards and cards tracking lost, and the caller asks for it every few frames.
@@ -847,6 +1087,14 @@ pub fn detect_multi(frame: &RgbImage, cfg: &DetectConfig, prevs: &[Quad], full: 
     let mut all = tracked.clone();
     if full || prevs.is_empty() {
         all.extend(search(&m, cfg, None));
+        if cfg.clahe {
+            // low-contrast fallback, only where no card was found
+            let cands: Vec<(Quad, f32)> = all.iter().map(|c| (c.0, c.2)).collect();
+            let taken: Vec<Quad> = select_cards(&cands, max).into_iter().map(|i| all[i].0).collect();
+            if taken.len() < max {
+                all.extend(search_fallback(&m, cfg, None, &taken).into_iter().map(|(q, a, s)| (q, a, s - 1.0)));
+            }
+        }
     }
     let cands: Vec<(Quad, f32)> = all.iter().map(|c| (c.0, c.2)).collect();
     select_cards(&cands, max)
@@ -1071,6 +1319,58 @@ mod tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 
+    /// Low-contrast mock scenes in tests/fixtures/lowcontrast (scripts/lowcontrast.py --mock):
+    /// dark cards on a dark mat, white-bordered and white-framed cards on white paper, standing in
+    /// a row (foreshortened) or flat, and two empty backgrounds. The default multi settings find
+    /// at least 10 of the 11 cards (IoU >= 0.7) and nothing else; without `lean` and the CLAHE
+    /// fallback (the 0.0.9 detector) several are missed.
+    #[test]
+    fn lowcontrast_fixtures_found_with_fallback_not_without() {
+        let dir = format!("{}/tests/fixtures/lowcontrast", env!("CARGO_MANIFEST_DIR"));
+        let tsv = std::fs::read_to_string(format!("{dir}/expected.tsv")).unwrap();
+        let count = |cfg: &DetectConfig| {
+            let (mut cards, mut found, mut extras) = (0, 0, Vec::new());
+            for line in tsv.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+                let f: Vec<&str> = line.split('\t').collect();
+                let img = image::open(format!("{dir}/{}", f[0])).unwrap().to_rgb8();
+                let (w, h) = (img.width() as f32, img.height() as f32);
+                let truth: Vec<Quad> = f.get(2).filter(|s| !s.trim().is_empty()).map_or(vec![], |s| {
+                    s.split('|')
+                        .map(|c| {
+                            let p: Vec<(f32, f32)> = c.split(' ').map(|xy| {
+                                let (x, y) = xy.split_once(',').unwrap();
+                                (x.parse().unwrap(), y.parse().unwrap())
+                            }).collect();
+                            [p[0], p[1], p[2], p[3]]
+                        })
+                        .collect()
+                });
+                let got = detect_multi(&img, cfg, &[], true, 12);
+                let mut used = vec![false; got.len()];
+                for t in &truth {
+                    let best = got.iter().enumerate().filter(|(j, _)| !used[*j]).map(|(j, d)| (j, iou(&d.quad, t, w, h))).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                    if let Some((j, _)) = best.filter(|b| b.1 >= 0.7) {
+                        used[j] = true;
+                        found += 1;
+                    }
+                }
+                cards += truth.len();
+                extras.extend(got.iter().zip(&used).filter(|(_, u)| !**u).map(|(d, _)| format!("{}: {:?}", f[0], d.quad.map(|p| (p.0 as i32, p.1 as i32)))));
+            }
+            (cards, found, extras)
+        };
+        let (cards, found, extras) = count(&DetectConfig::multi());
+        eprintln!("low-contrast fixtures: {found}/{cards} found, extras {extras:?}");
+        assert_eq!(cards, 11);
+        assert!(found >= 10, "only {found}/{cards} low-contrast cards found");
+        assert!(extras.is_empty(), "{extras:#?}");
+        let old = DetectConfig { lean: 0.0, clahe: false, ..DetectConfig::multi() };
+        let (_, found_old, extras_old) = count(&old);
+        eprintln!("without lean and fallback: {found_old}/{cards} found");
+        assert!(found_old + 3 <= found, "fallback should add cards: {found_old} -> {found}");
+        assert!(extras_old.is_empty());
+    }
+
     /// The no-card frames of the real regression set give no card in multi mode either.
     #[test]
     fn multi_finds_nothing_in_real_no_card_frames() {
@@ -1089,6 +1389,110 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Detector evaluation on any scene list (same format as samples/multi/expected.tsv, plus an
+    /// optional 4th column of per-card categories, `|` separated). Not a pass/fail test:
+    ///   MTGCAT_EVAL_TSV=a.tsv[,b.tsv] [MTGCAT_EVAL_OUT=out.tsv] cargo test --release eval_detector -- --ignored --nocapture
+    /// Image paths are relative to the TSV's directory. MTGCAT_EVAL_LEAN=<f> and MTGCAT_EVAL_CLAHE=0|1
+    /// override those settings (0 and 0 = the v0.0.9 detector) for before/after comparisons.
+    #[test]
+    #[ignore]
+    fn eval_detector() {
+        let Ok(list) = std::env::var("MTGCAT_EVAL_TSV") else { return };
+        let mut cfg = DetectConfig::multi();
+        if let Ok(v) = std::env::var("MTGCAT_EVAL_LEAN") {
+            cfg.lean = v.parse().unwrap();
+        }
+        if let Ok(v) = std::env::var("MTGCAT_EVAL_CLAHE") {
+            cfg.clahe = v != "0";
+        }
+        if let Ok(v) = std::env::var("MTGCAT_EVAL_FB_LEAN") {
+            cfg.fallback_lean = v.parse().unwrap();
+        }
+        if let Ok(v) = std::env::var("MTGCAT_EVAL_FB_MARGIN") {
+            cfg.fallback_margin = v.parse().unwrap();
+        }
+        let mut out = String::from("scene\tcard\tcategory\tiou\tfull_ms\ttrack_ms\ttracked\n");
+        let mut fp_lines = String::new();
+        use std::collections::BTreeMap;
+        let mut per: BTreeMap<String, (usize, usize, f32)> = BTreeMap::new();
+        let (mut extras, mut scenes, mut full_tot, mut track_tot, mut kept, mut kept_of) = (0usize, 0usize, 0u128, 0u128, 0usize, 0usize);
+        for tsv in list.split(',') {
+            let dir = std::path::Path::new(tsv).parent().unwrap().to_path_buf();
+            let text = std::fs::read_to_string(tsv).unwrap();
+            for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+                let f: Vec<&str> = line.split('\t').collect();
+                let img = image::open(dir.join(f[0])).unwrap().to_rgb8();
+                let (w, h) = (img.width() as f32, img.height() as f32);
+                let truth: Vec<Quad> = f.get(2).filter(|s| !s.trim().is_empty()).map_or(vec![], |s| {
+                    s.split('|').map(|c| {
+                        let p: Vec<(f32, f32)> = c.split(' ').map(|xy| { let (x, y) = xy.split_once(',').unwrap(); (x.parse().unwrap(), y.parse().unwrap()) }).collect();
+                        [p[0], p[1], p[2], p[3]]
+                    }).collect()
+                });
+                let cats: Vec<&str> = f.get(3).map_or(vec![], |s| s.split('|').collect());
+                if std::env::var_os("MTGCAT_EVAL_EXPLAIN").is_some() {
+                    let m = maps(&img, &cfg);
+                    for (i, t) in truth.iter().enumerate() {
+                        let q = t.map(|(x, y)| (x * m.scale, y * m.scale));
+                        let r = refine(&m.support, &q);
+                        let st: Vec<f32> = LAYOUTS.iter().map(|l| structure_support(&m.support, &q, l)).collect();
+                        let sides: Vec<f32> = (0..4).map(|k| segment_support(&m.support, q[k], q[(k + 1) % 4])).collect();
+                        eprintln!(
+                            "  truth {i}: convex {} aspect {:.3} edge {:.3} sides {:?} struct {:?} | refined edge {:.3} struct {:.3} convex {}",
+                            is_convex(&q), quad_aspect(&q), quad_score(&m.support, &q), sides.iter().map(|v| (v * 100.0).round() / 100.0).collect::<Vec<_>>(), st.iter().map(|v| (v * 100.0).round() / 100.0).collect::<Vec<_>>(),
+                            quad_score(&m.support, &r), LAYOUTS.iter().map(|l| structure_support(&m.support, &r, l)).fold(0.0, f32::max), is_convex(&r)
+                        );
+                        if cfg.clahe {
+                            let lc = m.lc(&cfg);
+                            let sides: Vec<f32> = (0..4).map(|k| segment_support(&lc.support, q[k], q[(k + 1) % 4])).collect();
+                            let r = refine(&lc.support, &q);
+                            eprintln!("    lc: edge {:.3} sides {:?} struct {:.3} | refined edge {:.3} struct {:.3} shape {} aspect {}", quad_score(&lc.support, &q), sides.iter().map(|v| (v * 100.0).round() / 100.0).collect::<Vec<_>>(), LAYOUTS.iter().map(|l| structure_support(&lc.support, &q, l)).fold(0.0, f32::max), quad_score(&lc.support, &r), LAYOUTS.iter().map(|l| structure_support(&lc.support, &r, l)).fold(0.0, f32::max), shape_ok(&r, &cfg), aspect_ok(&r, &cfg));
+                        }
+                    }
+                }
+                let t0 = std::time::Instant::now();
+                let got = detect_multi(&img, &cfg, &[], true, 9);
+                let full_ms = t0.elapsed().as_millis();
+                let t1 = std::time::Instant::now();
+                let prevs: Vec<Quad> = got.iter().map(|d| d.quad).collect();
+                let tracked = detect_multi(&img, &cfg, &prevs, false, 9);
+                let track_ms = t1.elapsed().as_millis();
+                scenes += 1;
+                full_tot += full_ms;
+                track_tot += track_ms;
+                kept += tracked.len();
+                kept_of += got.len();
+                let mut used = vec![false; got.len()];
+                for (i, t) in truth.iter().enumerate() {
+                    let best = got.iter().enumerate().filter(|(j, _)| !used[*j]).map(|(j, d)| (j, iou(&d.quad, t, w, h))).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                    let v = match best { Some((j, v)) if v >= 0.5 => { used[j] = true; v } Some((_, v)) => v, None => 0.0 };
+                    let cat = cats.get(i).copied().unwrap_or("normal").to_string();
+                    let e = per.entry(cat.clone()).or_default();
+                    e.0 += 1;
+                    if v >= 0.7 { e.1 += 1; e.2 += v; }
+                    out.push_str(&format!("{}\t{i}\t{cat}\t{v:.3}\t{full_ms}\t{track_ms}\t{}\n", f[0], tracked.len()));
+                }
+                for (d, _) in got.iter().zip(&used).filter(|(_, u)| !**u) {
+                    extras += 1;
+                    fp_lines.push_str(&format!("# extra\t{}\t{:?}\n", f[0], d.quad.map(|p| (p.0 as i32, p.1 as i32))));
+                }
+                eprintln!("{}: {} truth, {} found, {full_ms} ms full, {track_ms} ms track", f[0], truth.len(), got.len());
+            }
+        }
+        out.push_str(&fp_lines);
+        for (cat, (n, ok, s)) in &per {
+            let line = format!("# {cat}: {ok}/{n} found (IoU>=0.7), mean IoU of found {:.3}\n", if *ok > 0 { s / *ok as f32 } else { 0.0 });
+            eprint!("{line}");
+            out.push_str(&line);
+        }
+        let line = format!("# extras (false positives): {extras}; scenes {scenes}; mean full {} ms, mean track {} ms; tracking kept {kept}/{kept_of}; lean={} clahe={} fb_lean={} fb_margin={}\n", full_tot / scenes.max(1) as u128, track_tot / scenes.max(1) as u128, cfg.lean, cfg.clahe, cfg.fallback_lean, cfg.fallback_margin);
+        eprint!("{line}");
+        out.push_str(&line);
+        if let Ok(p) = std::env::var("MTGCAT_EVAL_OUT") {
+            std::fs::write(p, out).unwrap();
+        }
     }
 
     #[test]

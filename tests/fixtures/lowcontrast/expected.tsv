@@ -1,0 +1,6 @@
+# scene	names	corners (x,y TL TR BR BL per card; | separated)	category per card (| separated)
+dark-row-mat.jpg	Font of Agonies|Duress|Mana Geyser|Ad Nauseam	43,111 157,117 156,275 29,269|176,123 293,118 305,269 178,274|338,114 460,116 460,269 333,267|494,117 614,120 614,271 487,268	dark|dark|normal|dark
+white-row-paper.jpg	Resurrection|Crowd of True Believers|Take Vengeance|Fear	35,123 157,131 150,274 24,266|179,129 297,127 304,269 177,271|334,126 443,122 457,266 330,270|489,108 608,107 613,269 486,269	white-border|white-frame|white-frame|white-border
+white-flat-paper.jpg	Wrath of God|Seal of Cleansing|Serra Angel	60,90 170,100 156,253 46,243|274,111 384,118 374,272 265,265|477,96 587,96 587,250 477,250	white-border|white-frame|white-border
+empty-paper.jpg			
+empty-mat.jpg			

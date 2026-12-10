@@ -88,15 +88,16 @@ pub const CSV_COLUMNS: &[&str] = &[
     "orient",
     "source",
     "oracle_id",
+    "image",
     "ts",
     "detail",
 ];
 
-/// `--multiple-cards` adds these after `session`.
+/// `--max-card-count K>=2` adds these after `session`.
 pub const CSV_MULTI_COLUMNS: &[&str] = &["track", "bbox"];
 
 /// The CSV columns: the default ones, with `track` and `bbox` after `session` for
-/// --multiple-cards.
+/// --max-card-count K>=2.
 pub fn csv_columns(multi: bool) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for c in CSV_COLUMNS {
@@ -316,7 +317,7 @@ pub fn html_escape(s: &str) -> String {
     o
 }
 
-pub const HTML_COLUMNS: &[&str] = &["Time", "Event", "Card", "Set", "No.", "Price", "Method", "Confidence"];
+pub const HTML_COLUMNS: &[&str] = &["Time", "Event", "Card", "Set", "No.", "Price", "Method", "Confidence", "Image"];
 
 pub fn html_header() -> String {
     let th: String = HTML_COLUMNS.iter().map(|c| format!("<th>{c}</th>")).collect();
@@ -371,7 +372,7 @@ pub fn html_row(r: &Row) -> String {
         _ => String::new(),
     };
     format!(
-        "<tr class=\"{}\">{}{}{}{}{}{}{}{}</tr>\n",
+        "<tr class=\"{}\">{}{}{}{}{}{}{}{}{}</tr>\n",
         html_escape(&event.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>()),
         cell(&time_of(f)),
         cell(&event),
@@ -381,7 +382,20 @@ pub fn html_row(r: &Row) -> String {
         cell(&price),
         cell(&get("method")),
         cell(&conf),
+        image_cell(&get("image")),
     )
+}
+
+/// The saved scan image as a small thumbnail that links to the file (`file://` URL).
+fn image_cell(path: &str) -> String {
+    if path.is_empty() || !path.starts_with('/') {
+        return "<td></td>".to_string();
+    }
+    // Keep the `/` separators of the path.
+    let enc: String = path.split('/').map(crate::link::pct).collect::<Vec<_>>().join("/");
+    let url = format!("file://{enc}");
+    let url = html_escape(&url);
+    format!("<td><a href=\"{url}\"><img src=\"{url}\" alt=\"scan\" height=\"96\" loading=\"lazy\"></a></td>")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -486,7 +500,8 @@ mod tests {
         assert!(line.contains(",all_prints,,,,,,,0.25,14.99,0.6,40.0,23,20,"), "{line}");
         assert!(!line.contains("prices"));
         let d = csv_row(&row(json!({"event":"disagree","session":2,"image":"Fog","text":"Frog","ts":1.0})));
-        assert!(d.contains("image=Fog; text=Frog"), "{d}");
+        // `image` of a disagree event (the picture match's name) now has a column of its own
+        assert!(d.ends_with(",Fog,1.0,text=Frog\n"), "{d}");
         let c = csv_row(&row(json!({"event":"card","name":"X","set_candidates":["mh3 #71","sld #5"],"ts":1.0})));
         assert!(c.contains("mh3 #71|sld #5"), "{c}");
     }
@@ -585,5 +600,50 @@ mod tests {
         assert_eq!(Format::parse("jsonl"), Some(Format::Jsonl));
         assert_eq!(Format::parse("ndjson"), Some(Format::Jsonl));
         assert_eq!(Format::parse("mjpg"), None);
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use serde_json::json;
+
+    const P: &str = "/home/ryanw/.local/share/mtgcat/scans/2026-12-09_212500/001-1-strix-serenade-mh3-71.jpg";
+
+    fn card_with_image() -> Row {
+        Row { fields: json!({"event":"card","name":"Strix Serenade","session":1,"image":P,"ts":1796849137.834}).as_object().unwrap().clone(), price_text: None }
+    }
+
+    #[test]
+    fn image_path_in_json_jsonl_yaml_csv_and_html() {
+        let r = card_with_image();
+        let j = render(Format::Json, &r);
+        let v: Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(v["image"].as_str(), Some(P));
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys[keys.len() - 2..], ["image", "ts"], "image just before ts");
+        assert!(render(Format::Jsonl, &r).contains(&format!("\"image\":\"{P}\"")));
+        let y = render(Format::Yaml, &r);
+        let docs = yaml_rust2::YamlLoader::load_from_str(&y).unwrap();
+        assert_eq!(docs[0][0]["image"].as_str(), Some(P));
+        let head = csv_header();
+        let cols: Vec<&str> = head.trim_end().split(',').collect();
+        let i = cols.iter().position(|c| *c == "image").unwrap();
+        assert_eq!(cols[i + 1], "ts");
+        let row_s = csv_row(&r);
+        let cells: Vec<&str> = row_s.trim_end().split(',').collect();
+        assert_eq!(cells[i], P);
+        let h = render(Format::Html, &r);
+        assert!(html_header().contains("<th>Image</th>"));
+        assert!(h.contains("<a href=\"file:///home/ryanw/.local/share/mtgcat/scans/2026-12-09_212500/001-1-strix-serenade-mh3-71.jpg\"><img src=\"file:///home/ryanw/.local/share/mtgcat/scans/2026-12-09_212500/001-1-strix-serenade-mh3-71.jpg\" alt=\"scan\" height=\"96\""), "{h}");
+        // no image: empty cell
+        let none = Row { fields: json!({"event":"card","name":"X","ts":1.0}).as_object().unwrap().clone(), price_text: None };
+        assert!(render(Format::Html, &none).ends_with("<td></td></tr>\n"));
+    }
+
+    #[test]
+    fn file_url_escapes_special_characters_but_keeps_slashes() {
+        let h = image_cell("/tmp/a b/c#d.jpg");
+        assert!(h.contains("file:///tmp/a%20b/c%23d.jpg"), "{h}");
     }
 }

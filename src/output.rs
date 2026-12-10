@@ -46,14 +46,17 @@ pub struct Record<'a> {
     pub scryfall_uri: Option<String>,
     pub orient: &'a str,
     pub session: u64,
-    /// --multiple-cards: the card's number while it stays in view (#1, #2, ... on the preview).
+    /// --max-card-count K>=2: the card's number while it stays in view (#1, #2, ... on the preview).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track: Option<u32>,
-    /// --multiple-cards: where the card is, x0,y0,x1,y1 in frame pixels.
+    /// --max-card-count K>=2: where the card is, x0,y0,x1,y1 in frame pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[i32; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<&'a str>,
+    /// Saved scan image of this card (absolute path); none with --no-save-scans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     pub ts: f64,
 }
 
@@ -82,6 +85,8 @@ pub struct Output {
     /// Name on the most recent text card line (a price line names its card only when another card came since).
     last_card: Option<String>,
     finished: bool,
+    /// txt: add a tab-indented `image: PATH` line under each card (-v).
+    verbose_txt: bool,
     /// json: items written to stdout so far (for the `,` separators).
     stdout_items: usize,
     /// json -o file: where the closing `\n]\n` starts, and whether the array has items.
@@ -141,7 +146,7 @@ impl Output {
         Self::open(format, path, false)
     }
 
-    /// `multi`: --multiple-cards (csv gets track and bbox columns, unless an existing file's
+    /// `multi`: --max-card-count K>=2 (csv gets track and bbox columns, unless an existing file's
     /// header has none).
     pub fn open(format: Format, path: Option<&Path>, multi: bool) -> Result<Self> {
         let mut file_has_header = false;
@@ -190,7 +195,7 @@ impl Output {
                     let cols: Vec<String> = head.split(',').map(str::to_string).collect();
                     if cols.iter().any(|c| c == "event") && cols.iter().any(|c| c == "name") {
                         if multi && !cols.iter().any(|c| c == "track") {
-                            eprintln!("mtgcat: note: {} has no track/bbox columns (written without --multiple-cards); they go in the detail column", p.display());
+                            eprintln!("mtgcat: note: {} has no track/bbox columns (written without --max-card-count K>=2); they go in the detail column", p.display());
                         }
                         csv_cols = cols;
                     }
@@ -202,7 +207,7 @@ impl Output {
             }
             None => None,
         };
-        let mut out = Output { format, file, last_card: None, finished: false, stdout_items: 0, json_file, csv_cols, fold: false, pending: Default::default() };
+        let mut out = Output { format, file, last_card: None, finished: false, verbose_txt: false, stdout_items: 0, json_file, csv_cols, fold: false, pending: Default::default() };
         if format == Format::Json {
             out.write_stdout("[\n");
         }
@@ -215,7 +220,7 @@ impl Output {
 
     #[cfg(test)]
     pub fn plain(json: bool) -> Self {
-        Output { format: if json { Format::Jsonl } else { Format::Txt }, file: None, last_card: None, finished: false, stdout_items: 0, json_file: None, csv_cols: Vec::new(), fold: false, pending: Default::default() }
+        Output { format: if json { Format::Jsonl } else { Format::Txt }, file: None, last_card: None, finished: false, verbose_txt: false, stdout_items: 0, json_file: None, csv_cols: Vec::new(), fold: false, pending: Default::default() }
     }
 
     /// One text (or, for --format json/jsonl, JSON) line of a card event.
@@ -236,7 +241,12 @@ impl Output {
         self.last_card = Some(r.id.name.clone());
         if self.format == Format::Txt {
             let line = self.line(r);
-            return self.write(&format!("{line}\n"), true);
+            // The saved scan image only with -v, so txt stays a list of names.
+            let img = match (&r.image, self.verbose_txt) {
+                (Some(p), true) => format!("\n\timage: {p}"),
+                _ => String::new(),
+            };
+            return self.write(&format!("{line}{img}\n"), true);
         }
         let fields = match serde_json::to_value(r)? {
             serde_json::Value::Object(m) => m,
@@ -248,6 +258,11 @@ impl Output {
             return self.flush_pending(false);
         }
         self.structured(Row { fields, price_text: None })
+    }
+
+    /// txt with -v: show the saved scan image under each card.
+    pub fn show_image_in_txt(&mut self, on: bool) {
+        self.verbose_txt = on;
     }
 
     /// `--price` with json, jsonl, yaml, csv or html: instead of a separate `price` event (which has
@@ -454,7 +469,7 @@ mod tests {
     #[test]
     fn text_and_json_lines() {
         let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
-        let r = Record { event: "corrected", id: &id, previous: Some("Frog"), score: 0.9, ocr_conf: 80.0, votes: 5, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 2, track: None, bbox: None, source: None, ts: 1.0 };
+        let r = Record { event: "corrected", id: &id, previous: Some("Frog"), score: 0.9, ocr_conf: 80.0, votes: 5, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 2, track: None, bbox: None, source: None, image: None, ts: 1.0 };
         assert_eq!(Output::plain(false).line(&r), "Fog (corrected, was: Frog)");
         let j: serde_json::Value = serde_json::from_str(&Output::plain(true).line(&r)).unwrap();
         assert_eq!(j["event"], "corrected");
@@ -466,7 +481,7 @@ mod tests {
     fn set_fields_only_when_given() {
         let id = CardIdentity { name: "Strix Serenade".into(), oracle_id: "x".into(), face: None, set: None };
         let si = crate::art::SetInfo { set: "mh3".into(), collector_number: "71".into(), set_exact: true, set_confidence: "exact", set_candidates: vec![] };
-        let mut r = Record { event: "card", id: &id, previous: None, score: 0.9, ocr_conf: 0.0, votes: 2, reader: "image", method: "image", inliers: Some(150), runner_up: Some(12), set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, ts: 1.0 };
+        let mut r = Record { event: "card", id: &id, previous: None, score: 0.9, ocr_conf: 0.0, votes: 2, reader: "image", method: "image", inliers: Some(150), runner_up: Some(12), set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, image: None, ts: 1.0 };
         let text = Output::plain(false);
         let json = Output::plain(true);
         assert_eq!(text.line(&r), "Strix Serenade");
@@ -487,7 +502,7 @@ mod tests {
     #[test]
     fn link_is_appended_and_in_json() {
         let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
-        let mut r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, ts: 1.0 };
+        let mut r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, image: None, ts: 1.0 };
         let (text, json) = (Output::plain(false), Output::plain(true));
         assert!(serde_json::from_str::<serde_json::Value>(&json.line(&r)).unwrap().get("scryfall_uri").is_none(), "no link without --link");
         r.scryfall_uri = Some("https://scryfall.com/card/m10/1/fog".into());
@@ -502,7 +517,7 @@ mod tests {
     #[test]
     fn price_line_names_the_card_only_after_another_card() {
         let id = |n: &str| CardIdentity { name: n.into(), oracle_id: "x".into(), face: None, set: None };
-        let rec = |i| Record { event: "card", id: i, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, ts: 1.0 };
+        let rec = |i| Record { event: "card", id: i, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, image: None, ts: 1.0 };
         let mut o = Output::plain(false);
         let (fog, bolt) = (id("Fog"), id("Lightning Bolt"));
         let price = |name| PriceEvent { event: "price", session: 1, name, oracle_id: "x", scryfall_uri: None, fields: serde_json::Map::new(), source: None, ts: 2.0, text: "$1.23 (foil $4.56)" };
@@ -524,13 +539,13 @@ mod tests {
         std::fs::write(&p, "Old\n").unwrap();
         let mut o = Output::new(Format::Txt, Some(&p)).unwrap();
         let id = CardIdentity { name: "Fog".into(), oracle_id: "x".into(), face: None, set: None };
-        let r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, ts: 1.0 };
+        let r = Record { event: "card", id: &id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: None, orient: "upright", session: 1, track: None, bbox: None, source: None, image: None, ts: 1.0 };
         o.emit(&r).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "Old\nFog\n");
     }
 
     fn sample<'a>(id: &'a CardIdentity) -> Record<'a> {
-        Record { event: "card", id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: Some("https://scryfall.com/card/m10/1/fog".into()), orient: "upright", session: 1, track: None, bbox: None, source: None, ts: 1796849137.834 }
+        Record { event: "card", id, previous: None, score: 1.0, ocr_conf: 90.0, votes: 3, reader: "tesseract", method: "text", inliers: None, runner_up: None, set: None, scryfall_uri: Some("https://scryfall.com/card/m10/1/fog".into()), orient: "upright", session: 1, track: None, bbox: None, source: None, image: None, ts: 1796849137.834 }
     }
 
     #[test]

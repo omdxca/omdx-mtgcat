@@ -656,8 +656,8 @@ mod tests {
 
     #[test]
     fn multiple_cards_and_price_preview_go_to_the_reader() {
-        let sp = split_args(&v(&["--multiple-cards", "--max-cards", "4", "--include-price-preview", "--format", "jsonl"])).unwrap();
-        assert_eq!(sp.reader, v(&["--multiple-cards", "--max-cards", "4", "--include-price-preview", "--format", "jsonl"]));
+        let sp = split_args(&v(&["--max-card-count", "4", "--include-price-preview", "--format", "jsonl"])).unwrap();
+        assert_eq!(sp.reader, v(&["--max-card-count", "4", "--include-price-preview", "--format", "jsonl"]));
     }
 
     #[test]

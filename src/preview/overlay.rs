@@ -43,7 +43,7 @@ impl PState {
     }
 }
 
-/// One card of several (`--multiple-cards`).
+/// One card of several (`--max-card-count K>=2`).
 #[derive(Clone, Debug)]
 pub struct CardMark {
     /// The card's number while it stays in view.
@@ -89,7 +89,7 @@ pub struct Overlay {
     pub focus: Option<String>,
     /// `--include-price-preview`: "Fog: $0.25" for the card in view.
     pub price: Option<String>,
-    /// `--multiple-cards`: every card in view (then `quad` is unused).
+    /// `--max-card-count K>=2`: every card in view (then `quad` is unused).
     pub cards: Vec<CardMark>,
     /// "Unique: N" in the top-right corner: distinct cards printed this run. None = hidden
     /// (`--no-count-preview`).
@@ -207,36 +207,16 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
         let tp: Vec<(f32, f32)> = title_poly(q, ov.rot180).iter().map(|&p| sc(p)).collect();
         draw_poly(img, &tp, (thick / 2).max(1), Rgb([0, 220, 255]));
     }
-    // Text panel, top-left.
+    // Text panel, bottom-left (the top-right corner has "Unique: N").
     let ts = (img.width() / 480).max(1);
     let max_chars = (img.width() / (8 * ts)).saturating_sub(2) as usize;
-    // Several cards: each outline in its state's colour, its title strip, and a label above it.
+    // Several cards: each outline in its state's colour and its title strip first; the status
+    // panel next; the labels above the cards last, so the panel never hides a card's label.
     for c in &ov.cards {
         let pts: Vec<(f32, f32)> = c.quad.iter().map(|&p| sc(p)).collect();
         draw_poly(img, &pts, thick, c.state.color());
         let tp: Vec<(f32, f32)> = title_poly(&c.quad, c.rot180).iter().map(|&p| sc(p)).collect();
         draw_poly(img, &tp, (thick / 2).max(1), Rgb([0, 220, 255]));
-        // Label above the card (name, then the price on its own line), in smaller letters when the
-        // name is wider than the card.
-        let (x0, y0) = pts.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
-        let x1 = pts.iter().fold(f32::MIN, |a, p| a.max(p.0));
-        let label = c.label();
-        let width = (x1 - x0).max(1.0);
-        let cs = if ts > 1 && text_width(&label, ts) as f32 > width { ts - 1 } else { ts };
-        let chars = ((width / (8 * cs) as f32) as usize).max(12);
-        let fg = if c.name.is_some() { Rgb([120, 255, 160]) } else { Rgb([255, 255, 255]) };
-        let mut rows = vec![(fit(&label, chars), fg)];
-        if let Some(p) = &c.price {
-            rows.push((fit(p, chars), Rgb([255, 215, 120])));
-        }
-        let lh = 10 * cs as i32;
-        let x = (x0 as i32).max(0);
-        let top = (y0 as i32 - lh * rows.len() as i32 - 2).max(0);
-        for (i, (s, col)) in rows.iter().enumerate() {
-            let y = top + lh * i as i32;
-            shade_rect(img, x, y, text_width(s, cs) + 4 * cs, lh as u32);
-            draw_text(img, x + 2 * cs as i32, y + cs as i32, s, cs, *col);
-        }
     }
     let mut head = ov.state.label().to_string();
     if ov.state == PState::Poor && !ov.reason.is_empty() {
@@ -259,12 +239,30 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     if let Some(f) = &ov.focus {
         lines.push((fit(f, max_chars), Rgb([140, 200, 255])));
     }
-    let pad = 4 * ts as i32;
-    let w = lines.iter().map(|l| text_width(&l.0, ts)).max().unwrap_or(0) + 2 * pad as u32;
-    let lh = 10 * ts;
-    shade_rect(img, 0, 0, w, lines.len() as u32 * lh + 2 * pad as u32);
-    for (i, (s, c)) in lines.iter().enumerate() {
-        draw_text(img, pad, pad + (i as u32 * lh) as i32, s, ts, *c);
+    draw_status_panel(img, &lines, ts);
+    // Labels above the cards (name, then the price on its own line), in smaller letters when the
+    // name is wider than the card.
+    for c in &ov.cards {
+        let pts: Vec<(f32, f32)> = c.quad.iter().map(|&p| sc(p)).collect();
+        let (x0, y0) = pts.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let x1 = pts.iter().fold(f32::MIN, |a, p| a.max(p.0));
+        let label = c.label();
+        let width = (x1 - x0).max(1.0);
+        let cs = if ts > 1 && text_width(&label, ts) as f32 > width { ts - 1 } else { ts };
+        let chars = ((width / (8 * cs) as f32) as usize).max(12);
+        let fg = if c.name.is_some() { Rgb([120, 255, 160]) } else { Rgb([255, 255, 255]) };
+        let mut rows = vec![(fit(&label, chars), fg)];
+        if let Some(p) = &c.price {
+            rows.push((fit(p, chars), Rgb([255, 215, 120])));
+        }
+        let lh = 10 * cs as i32;
+        let x = (x0 as i32).max(0);
+        let top = (y0 as i32 - lh * rows.len() as i32 - 2).max(0);
+        for (i, (s, col)) in rows.iter().enumerate() {
+            let y = top + lh * i as i32;
+            shade_rect(img, x, y, text_width(s, cs) + 4 * cs, lh as u32);
+            draw_text(img, x + 2 * cs as i32, y + cs as i32, s, cs, *col);
+        }
     }
     // "Unique: N", top-right corner, drawn last so it stays readable over a card label there.
     if let Some(n) = ov.unique_count {
@@ -272,7 +270,21 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     }
 }
 
-/// "Unique: N" on a shaded box in the top-right corner, the same letter size as the top-left panel.
+/// The status panel (state, guess, printed, price, focus lines) on a shaded box in the
+/// bottom-left corner, letters `ts` times 8 px.
+pub fn draw_status_panel(img: &mut RgbImage, lines: &[(String, Rgb<u8>)], ts: u32) {
+    let pad = 4 * ts as i32;
+    let w = lines.iter().map(|l| text_width(&l.0, ts)).max().unwrap_or(0) + 2 * pad as u32;
+    let lh = 10 * ts;
+    let h = lines.len() as u32 * lh + 2 * pad as u32;
+    let y0 = img.height().saturating_sub(h) as i32;
+    shade_rect(img, 0, y0, w, h);
+    for (i, (s, c)) in lines.iter().enumerate() {
+        draw_text(img, pad, y0 + pad + (i as u32 * lh) as i32, s, ts, *c);
+    }
+}
+
+/// "Unique: N" on a shaded box in the top-right corner, the same letter size as the status panel.
 pub fn draw_unique_count(img: &mut RgbImage, n: usize) {
     let ts = (img.width() / 480).max(1);
     let pad = 4 * ts as i32;
@@ -400,9 +412,61 @@ mod tests {
         let mut b = RgbImage::from_pixel(960, 540, Rgb([0, 0, 0]));
         draw_overlay(&mut b, &Overlay { unique_count: Some(12), ..Default::default() }, 1.0);
         assert!(count(&b) > 40, "Unique: 12 top-right ({} px)", count(&b));
-        // top-left status panel is unchanged by the count
-        let left = |img: &RgbImage| (0..200).flat_map(|x| (0..30).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == PState::Searching.color()).count();
+        // the bottom-left status panel is unchanged by the count
+        let left = |img: &RgbImage| (0..200).flat_map(|x| (500..540).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == PState::Searching.color()).count();
+        assert!(left(&a) > 30);
         assert_eq!(left(&a), left(&b));
+    }
+
+    #[test]
+    fn status_panel_sits_bottom_left_under_card_labels() {
+        let (w, h) = (960u32, 540u32);
+        let searching = PState::Searching.color();
+        let mut img = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+        let ov = Overlay { focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default() };
+        draw_overlay(&mut img, &ov, 1.0);
+        let lit = |img: &RgbImage, ys: std::ops::Range<u32>, c: Rgb<u8>| (0..w / 2).flat_map(|x| ys.clone().map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == c).count();
+        assert_eq!(lit(&img, 0..h / 2, searching), 0, "nothing of the panel in the top half");
+        assert!(lit(&img, h / 2..h, searching) > 30, "SEARCHING bottom-left");
+        assert!(lit(&img, h / 2..h, Rgb([140, 200, 255])) > 40, "focus line bottom-left");
+        // a card low in the frame: its label (drawn after the panel) stays readable over it
+        let card = CardMark { track: 3, quad: [(10.0, 520.0), (300.0, 520.0), (300.0, 900.0), (10.0, 900.0)], state: PState::Confident, rot180: false, name: Some("Fog".into()), guess: None, price: None, reason: String::new() };
+        let mut img = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+        draw_overlay(&mut img, &Overlay { cards: vec![card], ..Default::default() }, 1.0);
+        let green = (10..300).flat_map(|x| (495..520).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == Rgb([120, 255, 160])).count();
+        assert!(green > 20, "label over the panel ({green} px)");
+    }
+
+    /// Sample render for the docs and review: MTGCAT_OVERLAY_SAMPLE=out.png [MTGCAT_OVERLAY_FRAME=frame.jpg]
+    /// cargo test render_overlay_sample -- --ignored
+    #[test]
+    #[ignore]
+    fn render_overlay_sample() {
+        let Ok(out) = std::env::var("MTGCAT_OVERLAY_SAMPLE") else { return };
+        let mut img = std::env::var("MTGCAT_OVERLAY_FRAME").ok().and_then(|f| image::open(f).ok()).map(|i| i.to_rgb8()).unwrap_or_else(|| RgbImage::from_pixel(1920, 1080, Rgb([40, 40, 44])));
+        let s = img.width() as f32 / 1920.0;
+        let q = |x0: f32, y0: f32, x1: f32, y1: f32| [(x0 * s, y0 * s), (x1 * s, y0 * s), (x1 * s, y1 * s), (x0 * s, y1 * s)];
+        let mark = |track, quad, state, name: Option<&str>, guess: Option<(&str, u32)>, price: Option<&str>| CardMark { track, quad, state, rot180: false, name: name.map(String::from), guess: guess.map(|(n, v)| (n.to_string(), v)), price: price.map(String::from), reason: String::new() };
+        let ov = Overlay {
+            state: PState::Reading,
+            cards: vec![
+                mark(1, q(28.0, 340.0, 512.0, 808.0), PState::Confident, Some("Resurrection"), None, Some("$0.25-$14.99")),
+                mark(2, q(530.0, 338.0, 942.0, 800.0), PState::Confident, Some("Crowd of True Believers"), None, Some("$0.10")),
+                mark(3, q(978.0, 344.0, 1352.0, 806.0), PState::Reading, None, Some(("Take Vengeance", 1)), None),
+                mark(4, q(1393.0, 342.0, 1855.0, 808.0), PState::Confident, Some("Walking Ballista"), None, Some("$4.12")),
+            ],
+            last_printed: Some("Walking Ballista".into()),
+            focus: Some("focus 10 (fine-tune) sharp 57".into()),
+            unique_count: Some(3),
+            ..Default::default()
+        };
+        // the live preview draws on a 960-wide copy
+        if img.width() > 960 {
+            img = image::imageops::resize(&img, 960, img.height() * 960 / img.width(), image::imageops::FilterType::Triangle);
+        }
+        let k = img.width() as f32 / 1920.0 / s;
+        draw_overlay(&mut img, &ov, k);
+        img.save(out).unwrap();
     }
 
     #[test]

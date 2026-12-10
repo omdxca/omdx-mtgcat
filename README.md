@@ -6,7 +6,7 @@ Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints it
   (`--method image|both`, matched against a local index of Scryfall images).
 - **Add details** on request: the set and collector number (`--set`), the Scryfall page (`--link`) and the
   price (`--price`).
-- **Several cards at once** (`--multiple-cards`): side by side or a binder page, each card followed and
+- **Several cards at once** (`--max-card-count K`, K >= 2): side by side or a binder page, each card followed and
   named on its own.
 - **Output** as text, JSON, JSON lines, YAML, CSV or HTML (`--format`), to stdout and/or `-o FILE`;
   `--unique` prints each card only once.
@@ -32,7 +32,8 @@ See [CHANGELOG.md](CHANGELOG.md) for what each version added.
 - [Picture matching, set, link, price](#picture-matching---method-image)
 - [Output formats](#output-formats---format)
 - [Unique cards](#unique-cards---unique-off-by-default)
-- [Several cards at once](#several-cards-at-once---multiple-cards-off-by-default)
+- [Several cards at once](#several-cards-at-once---max-card-count-k)
+- [Saved scan images](#saved-scan-images)
 - [Card data, images and files on disk](#data-files)
 - [License](#license)
 
@@ -42,13 +43,20 @@ See [CHANGELOG.md](CHANGELOG.md) for what each version added.
 git clone git@github.com:omdxca/omdx-mtgcat.git && cd omdx-mtgcat
 make deps            # build and runtime dependencies (sudo apt-get; rustup and cargo-deb only if missing)
 make build-release   # target/release/mtgcat
-make install         # ~/.local/bin/mtgcat, man page and docs (PREFIX=... to change)
+make install         # builds the .deb and installs it with sudo apt install -y ./target/debian/mtgcat_<version>-1_amd64.deb
+# make install-local # ~/.local/bin/mtgcat, man page and docs, no sudo (PREFIX=... to change)
 ```
 
 - **`make deps`** installs `build-essential`, `pkg-config`, `cmake`, `clang`, `libclang-dev` (to build),
   `tesseract-ocr`, `tesseract-ocr-eng` (to read titles), `curl`, `jq`, `gzip` (for the image fetch scripts),
   `dpkg-dev` and `gh` (packaging and releases), plus the optional viewers `mpv` and `vlc`. The apt list is
-  the `DEPS_APT` variable; `DEPS_VIEWERS=` skips the viewers. It is the only target that uses sudo.
+  the `DEPS_APT` variable; `DEPS_VIEWERS=` skips the viewers. Besides `make install` and `make uninstall-deb`,
+  it is the only target that uses sudo.
+- **`make install`** builds the Debian package and installs it with `sudo apt install -y ./target/debian/mtgcat_<version>-1_amd64.deb`
+  (apt resolves the dependencies; the program goes to `/usr/bin/mtgcat`). `make uninstall-deb` removes it (`sudo apt remove mtgcat`).
+  **`make install-local`** installs to `~/.local` without sudo (`make uninstall` removes that). A `~/.local/bin/mtgcat` from
+  `make install-local` comes before `/usr/bin/mtgcat` on the PATH and shadows the Debian package: remove it with
+  `make uninstall` when switching to the package.
 - **Debian package:** `make deb` writes `target/debian/mtgcat_<version>-1_amd64.deb` (cargo-deb, or a
   dpkg-deb fallback). Install it with `sudo apt install ./target/debian/mtgcat_<version>-1_amd64.deb`.
   It depends on `tesseract-ocr` and `tesseract-ocr-eng`.
@@ -72,7 +80,7 @@ mtgcat | tee -a cards.txt                  # stream: show cards one after anothe
 mtgcat --json -o cards.json                # one JSON array; later runs add to the file's array
 mtgcat --format jsonl -o cards.jsonl       # one JSON object per line (what --json was before v0.0.7)
 mtgcat --format csv -o cards.csv           # also yaml, html (see "Output formats")
-mtgcat --multiple-cards --method both      # every card in view, e.g. a binder page
+mtgcat --max-card-count 9 --method both    # up to 9 cards in view, e.g. a binder page
 mtgcat --confirm                           # ask before each card: Enter accepts, r re-reads
 mtgcat --input photos/                     # recognize saved images (each file = one card)
 mtgcat --input frames/ --sequence          # treat files as consecutive camera frames
@@ -109,9 +117,10 @@ mtgcat devices                             # list cameras
 | `--format txt\|json\|jsonl\|yaml\|html\|csv` | Output format, default `txt` (`--json` = `--format json`, one array) |
 | `-o, --output FILE` | Also write the output to FILE (txt, json, jsonl, yaml, csv add to it; html is rewritten) |
 | `--unique` | Print each card only the first time it is seen ([details](#unique-cards---unique-off-by-default)) |
-| `--multiple-cards [--max-cards N]` | Find and follow every card in view, not just one ([details](#several-cards-at-once---multiple-cards-off-by-default)) |
+| `--max-card-count K` | How many cards can be in view at one time, K >= 1 (default 1 = single-card mode; K >= 2 finds and follows up to K cards) ([details](#several-cards-at-once---max-card-count-k)) |
 | `--include-price-preview` | Show each recognized card's USD price on the preview (prints no prices; `--price` does) |
 | `--no-count-preview` | Hide the `Unique: N` count (top-right of the preview): distinct cards printed so far this run |
+| `--no-save-scans` / `--save-scans DIR` | Do not save a JPEG of each printed card (saved by default) / save them in DIR ([details](#saved-scan-images)) |
 | `--focus auto\|sweep\|N` | Lens focus (default `sweep`; see [Focus](#focus-the-c920-starts-out-blurry-for-close-cards)) |
 | `--preview [ADDR]` | Serve an MJPEG preview of the camera (default `127.0.0.1:8090`) |
 | `--input FILE\|DIR [--sequence]` | Read image files instead of the camera |
@@ -139,14 +148,14 @@ mpv --profile=low-latency --demuxer-lavf-format=mpjpeg --vo=kitty --vo-kitty-use
 Outline colours: grey = no card (text only), orange = card found but the picture is blurry/glared/dark so it is not reading, yellow = reading, green = last read was confident. The cyan box is the title strip being read. Top-left text: state, current leading guess with its vote count, last printed name.
 
 `--include-price-preview` adds the card's USD price to the preview (a line `price: Fog: $0.25`, or
-under each card's label with `--multiple-cards`): the printing's price when `--set` knows it exactly, else
+under each card's label with `--max-card-count` 2 or more): the printing's price when `--set` knows it exactly, else
 the range over all printings (`$0.25-$14.99`). It looks the price up on Scryfall (cached for a day) even
 for `--unique` repeats, so the overlay always shows the card in view, but it prints nothing; `--price`
 prints prices. Without `--preview` (or `mtgcat mpv|vlc`) it does nothing.
 
 **Unique count.** The preview shows `Unique: N` in the top-right corner: the number of distinct cards
 printed so far by this run of mtgcat (a session is one run). It is always shown, in single-card and
-`--multiple-cards` mode and whether or not `--unique` is on; `--no-count-preview` hides it. It uses the
+single-card and multi-card mode and whether or not `--unique` is on; `--no-count-preview` hides it. It uses the
 same key as `--unique` (the card name; with `--set`, the printing when the picture match knows it
 exactly). A correction moves the count from the wrong name to the right one instead of counting both,
 unless the wrong name was also printed by another card of this run. Cards that `--unique` loads from an
@@ -201,6 +210,20 @@ On exit (also Ctrl-C and SIGTERM) mtgcat puts focus and exposure back to what th
    Weak outlines are rejected, so a busy desk with no card shows nothing. Next frames track the outline
    (cheap) with a full search every 8th frame. The quad is then flattened to 630x880.
    `tests/detect-regression.tsv` lists real frames with hand-marked outer corners.
+   **Low-contrast cards (v0.0.10).** A black border on a dark mat or a white border on white paper
+   leaves almost no edge (on a live frame of Infest against a dark shelf the outline had 4% edge
+   support, the top side none). Where the normal search found no card, a fallback searches a
+   contrast-equalized copy of the frame (CLAHE, 8x8 tiles) whose edges bring those borders back; a
+   fallback outline must lie inside the frame and have the art and text box lines where a card has
+   them (stricter than the normal search), so wood grain, binder pockets and empty paper stay empty.
+   Following a card also retries on that copy when its normal edges fade. Only the detector sees the
+   equalized copy: OCR, picture matching and the preview get the frame as captured.
+   Cards standing in a row lean back and look shorter than 63:88 with a narrower top; an outline may
+   be up to 10% shorter (20% in the fallback) and keystoned, if it is not cut by the frame edge.
+   Borderless and showcase cards without the usual art and text box (e.g. dark full-art lands) can
+   still be missed on a dark mat. Tips: a light, matte background for black-bordered cards and a mid or
+   dark one for white-bordered cards, even light without lamp glare on the border, and the whole card
+   inside the frame.
 2. Quality gate on the title strip: sharpness (variance of the Laplacian), glare, brightness and contrast.
    Frames that fail are never sent to tesseract (`--min-sharpness`, `--max-glare`).
 3. Read the title with `tesseract`. Four crops run in parallel for the upright and upside-down card:
@@ -426,7 +449,7 @@ $ mtgcat --method image --set --link --price --format yaml
   one valid list (`yq '.[]'`, `python -c 'yaml.safe_load'`). An `-o` file in the old form (`---` before
   each event) is converted to a list first, with a warning; the old file is kept as `FILE.bak`.
   Strings that YAML could misread (`"71"`, `yes`, anything with punctuation) are double-quoted.
-- **csv**: a header row, then one row per event, always the same 35 columns, 37 with `--multiple-cards`
+- **csv**: a header row, then one row per event, always the same 35 columns, 37 with `--max-card-count` 2 or more
   (`track` and `bbox` after `session`) (RFC 4180 quoting; fields that do not apply are empty). Appending
   to a file keeps that file's header; a file without the `track`/`bbox` columns gets them in `detail`. `time` is ISO 8601 UTC, `ts` the same instant as Unix seconds; set
   candidates are joined with `|`; anything without a column of its own (`disagree`, `timeout`) goes to
@@ -488,16 +511,16 @@ Shivan Dragon
 - `-v` notes each suppressed repeat on stderr: `mtgcat: --unique: Counterspell already seen (session 4), not printed`.
   With `--once`, a suppressed repeat does not end the run.
 - `mtgcat mpv` and `mtgcat vlc` pass `--unique` and `--unique-reset` to their reader.
-- With `--multiple-cards` each card in view has its own session, so a correction on one card never
+- With `--max-card-count` 2 or more each card in view has its own session, so a correction on one card never
   affects another.
 
-## Several cards at once (`--multiple-cards`, off by default)
+## Several cards at once (`--max-card-count K`)
 
-By default mtgcat follows the one most card-like outline in the frame. `--multiple-cards` finds every
-card in view (two side by side, a row, a 3x3 binder page) and follows each one on its own:
+By default (`--max-card-count 1`) mtgcat follows the one most card-like outline in the frame. `--max-card-count K`
+with K >= 2 finds up to K cards in view (two side by side, a row, a 3x3 binder page) and follows each one on its own:
 
 ```
-$ mtgcat --multiple-cards --method both --format jsonl
+$ mtgcat --max-card-count 9 --method both --format jsonl
 mtgcat: card #1 in view (session 1)
 mtgcat: card #2 in view (session 2)
 {"event":"card","name":"Counterspell",...,"session":1,"track":1,"bbox":[423,207,933,912],...}
@@ -511,7 +534,7 @@ mtgcat: card #2 swapped for a new one (session 3)
   already found are followed (about 50 ms a frame). Overlapping outlines are reduced to one card (an art
   box or a pocket inside a card is not a second card), and an outline holding two or more cards (a 2x2
   block has a card's shape too) is not a card. Cards may be as small as 1.5% of the frame (a 3x3 page
-  fills about 8% per card). `--max-cards N` (default 9) caps the number.
+  fills about 8% per card). At most K cards are kept per frame, best-scoring first.
 - **Each card on its own.** Every card has a number while it stays in view (`#1`, `#2`, ... on the
   preview, `track` in json/yaml/csv), its own session, votes, corrections and swap detection, exactly as
   a single card. A card that is not found for `--absent` seconds is gone; one swapped for another in the
@@ -524,7 +547,7 @@ mtgcat: card #2 swapped for a new one (session 3)
   Vision-model answers go to the card they were asked for.
 - **Preview.** Each card gets its outline in its state's colour and a label above it: its number and
   name (green), or its leading guess with votes; with `--include-price-preview` its price on a second
-  line. The top-left panel says how many cards are in view and how many have a name.
+  line. The status panel in the bottom-left corner says how many cards are in view and how many have a name.
 - **Still images** (`--input` without `--sequence`): every card in each image is read; with
   `--sequence` the files are frames as above.
 - `--unique`, `--price`, `--set`, `--link`, `--once` (stops after the first printed card) and
@@ -577,6 +600,46 @@ alone picks the `-combined.gguf` file, which this llama.cpp build can't load, he
 
 Options: `--endpoint URL`, `--model NAME`, `--vlm-width PX`, `--vlm-interval SECS`, `--vlm-min-sharpness`.
 
+## Saved scan images
+
+mtgcat saves a JPEG of each printed card, so scans can be revisited later. This is on by default;
+`--no-save-scans` turns it off, `--save-scans DIR` picks the folder.
+
+- **Folder.** By default one folder per run: `$XDG_DATA_HOME/mtgcat/scans/<run start>/`, normally
+  `~/.local/share/mtgcat/scans/YYYY-MM-DD_HHMMSS/` (local time). It is created with the first saved image.
+  With `--save-scans DIR` the images go into DIR; a later run using the same DIR continues the numbering
+  after the highest number there, so earlier images are not overwritten.
+- **Image.** The perspective-corrected card, upright, as a JPEG (quality 90), at the size the card has in
+  the frame (never upscaled past the 630x880 working image). It comes from the frame the naming read used
+  (the frame sent to the vision model when its late answer named the card), else the sharpest frame of the
+  card's session. A card named by OCR only still gets the best image of its outline. With `--input`, the
+  input frames are the source.
+- **File names:** `<seq>-<track or session>-<name>[-<set>-<collector number>].jpg`, e.g.
+  `001-1-lightning-bolt-msc-806.jpg`. `seq` counts the saved images of the run from 1 (3 digits); the
+  middle number is the card's `track` with `--max-card-count` 2 or more, its `session` otherwise; the set
+  and collector number are added when the event has them (`--set`).
+- **Corrections.** A correction is saved as its own new file under the corrected name; earlier files stay,
+  so the `image` path of an earlier event stays valid.
+- **`--unique`:** only cards actually printed are saved.
+- **Output.** Each card or corrected event gets an `image` field with the absolute path of its file: in
+  json, jsonl and yaml, as an `image` column in csv (before `ts`), and in html as a small thumbnail linked
+  to the file. txt prints nothing about it by default; with `-v` a tab-indented line `image: PATH` follows
+  the name. The field is left out when no image was saved.
+- **Speed.** The recognition loop only keeps a reference to the frame; perspective correction, JPEG
+  encoding and writing run on a background thread (queue of 16). If the queue is full, the image is
+  dropped with a warning and the event has no `image`. On exit the queued images are written first.
+  `mtgcat mpv` and `mtgcat vlc` pass the flags to the reader.
+
+```yaml
+- event: card
+  name: Lightning Bolt
+  ...
+  set: msc
+  collector_number: "806"
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-09_214018/001-1-lightning-bolt-msc-806.jpg"
+  ts: 1796866265.908
+```
+
 ## Data files
 
 Nothing from Scryfall is shipped in the repo or the package; everything is downloaded or built on the machine.
@@ -614,10 +677,12 @@ files already on disk are skipped. They need `curl`, `jq`, `xargs` and `gzip`.
 
 | Target | What it does |
 |---|---|
-| `make deps` | Install build and runtime dependencies (sudo apt-get; rustup and cargo-deb only if missing). The only target that uses sudo |
+| `make deps` | Install build and runtime dependencies (sudo apt-get; rustup and cargo-deb only if missing) |
 | `make build` / `make build-release` | Debug / optimized build (`target/release/mtgcat`) |
 | `make test` | `cargo test` |
-| `make install` / `make uninstall` | Install to `~/.local` (`PREFIX=`, `DESTDIR=` for staging) / remove it |
+| `make install` | Build the Debian package and install it (`sudo apt install -y ./target/debian/mtgcat_<version>-1_amd64.deb`) |
+| `make uninstall-deb` | Remove the Debian package (`sudo apt remove mtgcat`) |
+| `make install-local` / `make uninstall` | Install to `~/.local` (`PREFIX=`, `DESTDIR=` for staging), no sudo / remove it |
 | `make deb` | Debian package `target/debian/mtgcat_<version>-1_amd64.deb` |
 | `make release` | Publish a GitHub release `v<version>` with the .deb: checks a clean tree and that the tag is not on origin, runs the tests, builds the .deb, creates the annotated tag, pushes it, and runs `gh release create` with this version's CHANGELOG section (or `--generate-notes`). `DRY_RUN=1` prints the steps only |
 | `make clean` | Remove build output |

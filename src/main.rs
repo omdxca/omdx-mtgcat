@@ -12,6 +12,7 @@ mod format;
 mod link;
 mod pipeline;
 mod price;
+mod scans;
 mod sched;
 mod preview;
 mod multi;
@@ -374,12 +375,17 @@ fn real_main() -> Result<i32> {
         }
         unique = Some(u);
     }
-    let mut out = output::Output::open(out_format, run_args.output.as_deref(), run_args.multiple_cards)?;
+    let mut out = output::Output::open(out_format, run_args.output.as_deref(), run_args.multi_mode())?;
     if run_args.price {
         out.fold_prices();
     }
     let started = Instant::now();
     let mut p = pipeline::Pipeline::new(&cat, run_args.clone())?;
+    if !run_args.no_save_scans {
+        let dir = run_args.save_scans.clone().unwrap_or_else(|| scans::default_run_dir(&scans::local_stamp()));
+        p.scans = Some(scans::ScanSaver::new(dir));
+    }
+    out.show_image_in_txt(run_args.verbose > 0);
     if run_args.preview.is_some() && run_args.input.is_some() {
         eprintln!("mtgcat: --preview only works with the camera; ignoring it for --input");
     }
@@ -448,6 +454,10 @@ fn real_main() -> Result<i32> {
         }
         c
     };
+    // Write the scan images still queued (process::exit below skips Drop).
+    if let Some(s) = p.scans.as_mut() {
+        s.finish();
+    }
     Ok(code)
 }
 

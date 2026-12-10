@@ -8,7 +8,7 @@
 //! between "reading" and "poor picture" repaints it every update, a card that moves is redrawn in
 //! jumps. The stabilizer sits between the pipeline and the encoder:
 //!
-//! - persistence: an outline (single card) or a card mark (`--multiple-cards`) stays for [`HOLD`]
+//! - persistence: an outline (single card) or a card mark (`--max-card-count K>=2`) stays for [`HOLD`]
 //!   after the pipeline last saw it, with its colour and label;
 //! - hysteresis: a change of state (colour) must last [`STATE_HOLD`] before it is shown, except
 //!   a confident read, which is shown at once;

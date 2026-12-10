@@ -7,15 +7,20 @@
 # and `make release` (tags and publishes a GitHub release).
 #
 # Every other target never edits the system: no sudo, no apt, no usermod, no udev,
-# no config changes, no tool installs. `make install` copies files under
-# $(DESTDIR)$(PREFIX) and nothing more. Missing tools are reported, not fixed.
+# no config changes, no tool installs. Exceptions, as Ryan asked: `make deps`, and
+# `make install`, which builds the Debian package and installs it with
+# `sudo apt install` (apt resolves the dependencies). `make install-local` copies
+# files under $(DESTDIR)$(PREFIX) (default ~/.local) and nothing more. Missing tools
+# are reported, not fixed.
 #
 #   make                      help
 #   make build | build-release debug / optimized build
 #   make test                 cargo test
-#   make install              install to $(PREFIX) (default ~/.local)
-#   make install PREFIX=/usr DESTDIR=/tmp/stage     staged install
-#   make uninstall            remove what install put there
+#   make install              build the .deb and install it (sudo apt install)
+#   make install-local        install to $(PREFIX) (default ~/.local)
+#   make install-local PREFIX=/usr DESTDIR=/tmp/stage     staged install
+#   make uninstall            remove what install-local put there
+#   make uninstall-deb        remove the Debian package (sudo apt remove mtgcat)
 #   make deb                  Debian package into target/debian/
 #   make clean
 
@@ -66,7 +71,7 @@ else
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help check-cargo build build-release release test deps install uninstall deb deb-cargo-deb deb-dpkg-deb clean
+.PHONY: help check-cargo build build-release release test deps install install-local uninstall uninstall-deb deb deb-cargo-deb deb-dpkg-deb clean
 
 help: ## Show this help
 	@echo "$(NAME) $(VERSION)"
@@ -89,14 +94,17 @@ build-release: check-cargo ## Optimized build: target/release/mtgcat
 test: check-cargo ## Run the test suite (no camera, no network needed)
 	$(CARGO) test $(CARGOFLAGS)
 
-install: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local)
+install: deb ## Build the Debian package and install it (sudo apt install -y ./target/debian/...)
+	sudo apt install -y ./$(DEB_FILE)
+
+install-local: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local), no sudo
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(NAME)
 	test ! -f $(MAN_SRC) || install -Dm644 $(MAN_SRC) $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	test ! -f $(DOC_SRC) || install -Dm644 $(DOC_SRC) $(DESTDIR)$(DOCDIR)/README.md
 	test ! -f LICENSE || install -Dm644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
 	test ! -f NOTICE || install -Dm644 NOTICE $(DESTDIR)$(DOCDIR)/NOTICE
 
-uninstall: ## Remove what `make install` installed (cached card data in the user's data dir is kept)
+uninstall: ## Remove what `make install-local` installed (cached card data in the user's data dir is kept)
 	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
 	rm -f $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	rm -f $(DESTDIR)$(DOCDIR)/README.md
@@ -112,12 +120,12 @@ deb: deb-$(DEB_BACKEND) ## Debian package: target/debian/mtgcat_<version>-1_<arc
 deb-cargo-deb: check-cargo
 	$(CARGO) deb $(CARGOFLAGS)
 
-# Fallback when cargo-deb is not installed: stage with `make install`, write
+# Fallback when cargo-deb is not installed: stage with `make install-local`, write
 # DEBIAN/control, build with dpkg-deb. Needs only dpkg-deb (dpkg).
 deb-dpkg-deb: check-cargo build-release
 	@test -n "$(VERSION)" || { echo "error: could not read version from Cargo.toml"; exit 1; }
 	rm -rf $(DEB_STAGE)
-	$(MAKE) --no-print-directory install DESTDIR=$(CURDIR)/$(DEB_STAGE) PREFIX=/usr
+	$(MAKE) --no-print-directory install-local DESTDIR=$(CURDIR)/$(DEB_STAGE) PREFIX=/usr
 	install -d $(DEB_STAGE)/DEBIAN
 	printf '%s\n' \
 	  "Package: $(NAME)" \
@@ -131,6 +139,9 @@ deb-dpkg-deb: check-cargo build-release
 	  "Description: $(DEB_DESC)" \
 	  > $(DEB_STAGE)/DEBIAN/control
 	dpkg-deb --root-owner-group --build $(DEB_STAGE) $(DEB_FILE)
+
+uninstall-deb: ## Remove the Debian package (sudo apt remove mtgcat)
+	sudo apt remove mtgcat
 
 clean: ## Remove build output (cargo clean); installed files and card data are untouched
 	@if test -f Cargo.toml && command -v $(CARGO) >/dev/null; then $(CARGO) clean; else rm -rf target; fi

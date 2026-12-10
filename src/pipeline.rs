@@ -136,7 +136,12 @@ pub struct Pipeline<'a> {
     /// Picture index (--method image|both).
     pub art: Option<art::ArtIndex>,
     pub art_cfg: art::MatchConfig,
+    /// Saved scan images (none with --no-save-scans).
+    pub scans: Option<crate::scans::ScanSaver>,
+    /// Candidate images of the card sessions.
+    pub shots: crate::scans::Shots,
 }
+
 
 #[derive(Debug, Default)]
 pub struct Stats {
@@ -200,7 +205,7 @@ impl<'a> Pipeline<'a> {
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default(), art, art_cfg })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default(), art, art_cfg, scans: None, shots: Default::default() })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -421,6 +426,11 @@ impl<'a> Pipeline<'a> {
         w.submit(vlm::Job { strip, tag, orient: o, crop });
     }
 
+    /// A vision-model request is in flight (scan images: did `submit_vlm` send this frame?).
+    pub(crate) fn vlm_busy(&self) -> bool {
+        self.vlm.as_ref().is_some_and(|w| w.busy())
+    }
+
     /// The vision model's answer for card session `tag`, if one is ready
     /// (`wait`: block until the request in flight finishes).
     pub fn poll_vlm(&mut self, tag: u64, wait: bool) -> Option<Attempt> {
@@ -515,6 +525,7 @@ pub(crate) fn record<'b>(event: &'b str, id: &'b CardIdentity, previous: Option<
         track: None,
         bbox: None,
         source,
+        image: None,
         ts: (now_ts() * 1000.0).round() / 1000.0,
     }
 }
@@ -636,6 +647,26 @@ pub(crate) fn price_lookup(a: &RunArgs, id: &CardIdentity, att: &Attempt) -> pri
     price::lookup_for(&id.name, print)
 }
 
+/// Save the scan image of a printed card (or correction) and put its path in the record's `image`.
+/// `track`: the card's number with --max-card-count K>=2 (then it names the file), else the session.
+/// Called only for events that are written (not --unique repeats).
+pub(crate) fn save_scan(p: &mut Pipeline, rec: &mut Record, track: Option<u32>, vlm: bool) {
+    if p.scans.is_none() {
+        return;
+    }
+    let Some(shot) = p.shots.pick(rec.session, vlm) else {
+        if p.args.verbose > 0 {
+            eprintln!("mtgcat: no image of {} to save (session {})", rec.id.name, rec.session);
+        }
+        return;
+    };
+    let orient = Orient::from_name(rec.orient);
+    let set = rec.set.map(|s| (s.set.as_str(), s.collector_number.as_str()));
+    let id = track.map_or(rec.session, u64::from);
+    let path = p.scans.as_mut().and_then(|s| s.save(shot, orient, id, &rec.id.name, set));
+    rec.image = path.map(|p| p.display().to_string());
+}
+
 /// `--unique`: true when this card or corrected event is a repeat and must not be written
 /// (nor priced). `previous` is set for corrections.
 /// --include-price-preview with a preview to show it on.
@@ -670,7 +701,7 @@ pub(crate) fn suppressed(unique: Option<&mut Unique>, rec: &Record, previous: Op
 
 pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, unique: Option<&mut Unique>) -> Result<i32> {
     let mut prices = (p.args.price || preview_prices(p)).then(|| PriceCtx::new(&p.args));
-    let r = if p.args.multiple_cards { crate::multi::run_loop(p, src, out, live, &mut prices, unique) } else { run_loop(p, src, out, live, &mut prices, unique) };
+    let r = if p.args.multi_mode() { crate::multi::run_loop(p, src, out, live, &mut prices, unique) } else { run_loop(p, src, out, live, &mut prices, unique) };
     // Prices still on their way arrive after the last card (also after Ctrl-C, briefly).
     if let Some(pc) = prices.as_mut() {
         let _ = pc.drain(out);
@@ -748,6 +779,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             }
             last_read = f64::NEG_INFINITY;
         }
+        p.shots.new_frame();
         let quad = p.locate(&img, per_file);
         let card = quad.as_ref().and_then(|q| warp::warp_card(&img, q));
         let h = card.as_ref().map(|c| hash::dhash(&warp::crop_frac(c, ART_BOX)));
@@ -764,6 +796,13 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
         }
         let prev_ref = stream.tracker.reference();
         let (track, ev) = stream.track(t, h);
+        if p.scans.is_some() {
+            if let (Some(q), Some(c)) = (&quad, &card) {
+                if stream.tracker.in_session() {
+                    p.shots.seen(stream.tracker.session, &img, q, c);
+                }
+            }
+        }
         if let Some(f) = p.focus.as_mut() {
             // Sharpness of the title strip. While the lens is searching, the card can drop out of
             // detection (it is blurry at most positions), so the search measures a region frozen
@@ -810,6 +849,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             if let Some(u) = unique.as_deref_mut() {
                 u.new_session();
             }
+            p.shots.keep_only(stream.tracker.session);
             ov.price = None;
             crosschecked = false;
             seen = (None, None);
@@ -860,7 +900,18 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             }
             let got = p.read_any(&card, crosscheck);
             p.debug_save(&card, got.first());
+            if p.scans.is_some() {
+                if let Some(q) = &quad {
+                    p.shots.read(tag, &img, q, &card);
+                }
+            }
+            let vlm_before = p.vlm_busy();
             p.submit_vlm(&card, tag, stream.voter.emitted().is_some());
+            if p.scans.is_some() && !vlm_before && p.vlm_busy() {
+                if let Some(q) = &quad {
+                    p.shots.vlm_sent(tag, &img, q, &card);
+                }
+            }
             atts.extend(got);
             if !live {
                 // Files: wait for the answer so results don't depend on timing.
@@ -939,7 +990,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
-                    let rec = record("card", &id, None, &att, votes, session, source, a.set, link.clone());
+                    let mut rec = record("card", &id, None, &att, votes, session, source, a.set, link.clone());
                     repeat = suppressed(unique.as_deref_mut(), &rec, None, a.verbose);
                     let print = !repeat && a.price;
                     if let Some(pc) = prices.as_mut().filter(|_| print || show_prices) {
@@ -949,6 +1000,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                         continue;
                     }
                     p.stats.printed += 1;
+                    save_scan(p, &mut rec, None, att.read.as_ref().is_some_and(|r| r.reader == "vlm"));
                     out.emit(&rec)?;
                     note_printed(p, &rec, None);
                 }
@@ -960,7 +1012,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                     ov.last_printed = Some(id.name.clone());
                     push(&mut ov);
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
-                    let rec = record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, link.clone());
+                    let mut rec = record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, link.clone());
                     repeat = suppressed(unique.as_deref_mut(), &rec, Some(&previous), a.verbose);
                     let print = !repeat && a.price;
                     ov.price = None;
@@ -971,6 +1023,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                         continue;
                     }
                     p.stats.corrected += 1;
+                    save_scan(p, &mut rec, None, att.read.as_ref().is_some_and(|r| r.reader == "vlm"));
                     out.emit(&rec)?;
                     note_printed(p, &rec, Some(&previous));
                 }

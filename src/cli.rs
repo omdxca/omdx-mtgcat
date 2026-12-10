@@ -215,6 +215,12 @@ pub enum Flip {
 }
 
 impl RunArgs {
+    /// Several cards in view are looked for (`--max-card-count` 2 or more): the multi-card loop.
+    /// 1 (default) is the single-card mode.
+    pub fn multi_mode(&self) -> bool {
+        self.max_card_count >= 2
+    }
+
     /// The output format from --format / --json; a legacy `--format mjpg|yuyv|auto` is moved to
     /// `pixel_format` (returning a note for stderr).
     pub fn resolve_format(&mut self) -> Result<(crate::format::Format, Option<String>), String> {
@@ -350,15 +356,14 @@ pub struct RunArgs {
     /// the file is still appended to). Without it, use a new file to start fresh
     #[arg(long, requires = "unique")]
     pub unique_reset: bool,
-    /// Find and follow every card in view (side by side, a binder page) instead of the most
-    /// card-like one. Each card has its own session, votes and corrections; events carry its
-    /// `track` number and `bbox` (x0,y0,x1,y1 frame pixels). Reads are shared out between the cards
+    /// How many cards can be in view at any one time: 0 up to K. K = 1 (default): the single-card
+    /// mode, the most card-like outline only. K >= 2: find and follow up to K cards in view (side
+    /// by side, a binder page). Each card has its own session, votes and corrections; events carry
+    /// its `track` number and `bbox` (x0,y0,x1,y1 frame pixels). The detector and card selection
+    /// keep at most K cards per frame, best-scoring first. Reads are shared out between the cards
     /// (the ones without a name first), so each card takes longer than alone
-    #[arg(long)]
-    pub multiple_cards: bool,
-    /// With --multiple-cards: at most this many cards per frame
-    #[arg(long, default_value_t = 9, value_name = "N", requires = "multiple_cards")]
-    pub max_cards: usize,
+    #[arg(long, default_value_t = 1, value_name = "K", value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_card_count: u32,
     /// Show each recognized card's USD price on the --preview overlay (a Scryfall lookup per card,
     /// also for --unique repeats). Does not print prices; --price does that
     #[arg(long)]
@@ -370,6 +375,14 @@ pub struct RunArgs {
     /// not counted
     #[arg(long)]
     pub no_count_preview: bool,
+    /// Do not save a JPEG of each printed card (saved by default: one folder per run,
+    /// ~/.local/share/mtgcat/scans/<run start>/, XDG_DATA_HOME honoured)
+    #[arg(long, conflicts_with = "save_scans")]
+    pub no_save_scans: bool,
+    /// Save the JPEG of each printed card in this folder (instead of a new folder per run under
+    /// ~/.local/share/mtgcat/scans/)
+    #[arg(long, value_name = "DIR")]
+    pub save_scans: Option<PathBuf>,
     /// Title reader for --method text|both
     #[arg(long, value_enum, default_value_t = ReaderMode::Auto)]
     pub reader: ReaderMode,
@@ -525,3 +538,34 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod scan_flag_tests {
+    use super::*;
+
+    #[test]
+    #[test]
+    fn max_card_count_flag_and_mode() {
+        let r = Cli::try_parse_from(["mtgcat"]).unwrap().run;
+        assert_eq!(r.max_card_count, 1);
+        assert!(!r.multi_mode(), "default 1 is the single-card mode");
+        let r = Cli::try_parse_from(["mtgcat", "--max-card-count", "1"]).unwrap().run;
+        assert!(!r.multi_mode());
+        let r = Cli::try_parse_from(["mtgcat", "--max-card-count", "4"]).unwrap().run;
+        assert_eq!(r.max_card_count, 4);
+        assert!(r.multi_mode(), "2 or more is the multi-card mode");
+        assert!(Cli::try_parse_from(["mtgcat", "--max-card-count", "0"]).is_err(), "K >= 1");
+        assert!(Cli::try_parse_from(["mtgcat", "--multiple-cards"]).is_err(), "removed, no alias");
+        assert!(Cli::try_parse_from(["mtgcat", "--max-cards", "4"]).is_err(), "removed");
+    }
+
+    fn save_scans_flags() {
+        let r = Cli::try_parse_from(["mtgcat"]).unwrap().run;
+        assert!(!r.no_save_scans && r.save_scans.is_none(), "saving is on by default");
+        let r = Cli::try_parse_from(["mtgcat", "--no-save-scans"]).unwrap().run;
+        assert!(r.no_save_scans);
+        let r = Cli::try_parse_from(["mtgcat", "--save-scans", "/tmp/s"]).unwrap().run;
+        assert_eq!(r.save_scans.as_deref(), Some(std::path::Path::new("/tmp/s")));
+        assert!(Cli::try_parse_from(["mtgcat", "--save-scans", "/tmp/s", "--no-save-scans"]).is_err());
+    }
+}

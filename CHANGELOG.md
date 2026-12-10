@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.0.10 (2026-12-09)
+
+- **Detection: cards whose border blends into the background.** Black-bordered cards on a dark mat
+  (lamp glare on the border) and white-bordered or white-framed cards on white paper were missed or
+  flickered between found and SEARCHING; with nothing detected, the focus sweep (it starts on a found
+  card), OCR and picture matching never ran. Causes measured on real frames: (1) the border leaves
+  almost no edge (Infest against a dark shelf, live: 4% edge support, top side 0; a white border on paper:
+  right and top sides 3% and 13%); (2) cards standing in a row lean back and look 5-10% shorter than
+  63:88 with a narrower top, which the aspect and shape checks rejected. Changes, in the detector only
+  (OCR, picture matching and the preview see the frame as captured):
+  - an outline may be up to 10% shorter than 63:88 and keystoned (top/bottom down to 0.68) when it is
+    not cut by the frame edge;
+  - low-contrast fallback: where the normal search found no card, search again on a contrast-equalized
+    copy (CLAHE, 8x8 tiles, clip 3) with its edges added to the normal ones; up to 20% lean; fallback
+    outlines need the art and text box lines, 0.1 more total score and must lie inside the frame;
+    outlines already found are blanked from its input (costs 2-100 ms when cards are found, the full
+    search when none are). Tracking retries on the equalized edges before dropping a card.
+  Measured, old -> new, cards found at IoU >= 0.7 (load average 2-5 on a desktop in use):
+
+  | set | old | new |
+  |---|---|---|
+  | real frames (33 frames, 97 card views): white border on paper | 1/16 | 11/16 |
+  | real: white frame on paper | 24/32 | 32/32 |
+  | real: normal cards standing in a row | 6/16 | 16/16 |
+  | real: borderless (Endless Sands, Sacred Foundry) on dark mat | 7/32 | 16/32 |
+  | real: Infest on a dark shelf (live) | 0/1 | 1/1 |
+  | real: false detections | 7 | 0 |
+  | synthetic low-contrast (dark / white border / white frame / normal) | 11/16, 10/11, 7/9, 12/13 | 14/16, 11/11, 9/9, 13/13 |
+  | synthetic multi-card scenes | 68/68, 0 false | 68/68, 0 false |
+  | `--method both` on the synthetic multi-card set | 21/22 named, 0 wrong | 22/22 named, 0 wrong |
+
+  Full search at 1080p: 589 -> 790 ms on the multi-card scenes, 308 -> 605 ms on the real frames (more
+  cards found, each refined); tracking 47 -> 57 ms. Live, the Infest card was found in 117 of 162 frames,
+  focused (sweep: position 25) and named by picture and by the vision model.
+  Tried and dropped: CLAHE edges for the whole search (6 false outlines on wood grain and binder grids,
+  62/68 multi-card), a border-uniformity check (did not separate true from false outlines), a silhouette
+  search for borderless cards without inner boxes (4 false outlines, displaced a real card) and a coarse
+  blurred pass (no gain). Still missed: dark borderless/showcase cards with no art or text box on a dark
+  mat (Sacred Foundry, 0/16); v0.0.9 picture matching also named a mis-cropped Sacred Foundry "Godless
+  Shrine" (same showcase frame). `tests/fixtures/lowcontrast` (drawn mock cards from
+  `scripts/lowcontrast.py --mock`): 10/11 found, 6/11 without the fallback, nothing in empty scenes.
+- **Preview: the status panel moved to the bottom-left corner** (state, last printed name, price, focus
+  and sharpness), so it no longer covers cards near the top-left; card labels are drawn over it.
+  `Unique: N` stays top-right.
+- **Saved scan images** (on by default). Each printed card (or correction) is saved as a JPEG (quality 90):
+  the perspective-corrected card, upright, at the size the card has in the frame, from the frame the naming
+  read used (else the sharpest frame of its session). `--no-save-scans` turns it off, `--save-scans DIR`
+  picks the folder. Default folder: one per run, `$XDG_DATA_HOME/mtgcat/scans/<run start YYYY-MM-DD_HHMMSS>/`
+  (normally `~/.local/share/mtgcat/scans/`). Files: `<seq>-<track or session>-<name>[-<set>-<collector>].jpg`;
+  a reused `--save-scans` folder continues the numbering. A correction gets its own new file; earlier files
+  stay. With `--unique` only printed cards are saved. The events get an `image` field with the absolute path
+  (json, jsonl, yaml; csv column before `ts`; html thumbnail linked to the file); txt shows a tab-indented
+  `image:` line only with `-v`. Perspective correction, encoding and writing run on a background thread
+  (queue of 16; a full queue drops the image with a warning), and queued images are written before exit.
+  `mtgcat mpv` and `mtgcat vlc` pass the flags on. In csv the new `image` column also holds the picture-match
+  name of a `disagree` event (that event's own `image` field).
+- **`--max-card-count K`** replaces `--multiple-cards` and `--max-cards N` (removed, no alias). K is an integer
+  >= 1, default 1. At any one time 0 to K cards are in view. K = 1 is the single-card mode, unchanged.
+  K >= 2 is the multi-card mode, and the detector and card selection keep at most K cards per frame,
+  best-scoring first (before, at most 9 by default). `mtgcat mpv` and `mtgcat vlc` pass it to the reader.
+- **`make install`** builds the Debian package and installs it with
+  `sudo apt install -y ./target/debian/mtgcat_<version>-1_amd64.deb`. The old `~/.local` install is
+  `make install-local` (PREFIX, DESTDIR unchanged); `make uninstall` still removes that. New
+  `make uninstall-deb` (`sudo apt remove mtgcat`). A `~/.local/bin/mtgcat` from `make install-local` shadows
+  `/usr/bin/mtgcat`; remove it with `make uninstall` when switching to the package.
 ## 0.0.9 (2026-12-09)
 
 - **Preview: `Unique: N` count in the top-right corner.** N is the number of distinct cards printed so
