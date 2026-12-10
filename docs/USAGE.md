@@ -159,8 +159,15 @@ preview adds the set and collector number after each card name, in the same form
 `Strix Serenade (mh3 #71)` when the printing is known exactly, `(mh3 #71?)` when the best printing is only
 a guess, and `(?)` when picture matching found no printing for that name. This works whether or not
 `--set` is given (`--set` only adds the set to the printed output). With `--method text` no set is known,
-so no tag is shown. Single-card mode shows it on the `guess:` and `printed:` lines of the status panel
-(bottom-left); with `--max-card-count` 2 or more each card's label above it shows it.
+so no tag is shown. With `--max-card-count` 2 or more each card's label above it shows it.
+
+**Set in the status panel (v0.0.15).** The status panel in the bottom-left corner shows the set on its own
+line, directly under the `printed:` line (or under the `guess:` line while nothing is printed yet), in the
+same forms without the parentheses: `set: tmp #310` when the printing is known exactly, `set: mh3 #71?`
+when it is only a guess, and `set: ?` when picture matching found no printing. With `--method text` there
+is no set line. With `--max-card-count` 2 or more the panel's `printed:` line is the last card printed, and
+its set line goes under it. The panel grows by one line for it; a line too long for the panel is cut
+with `...`.
 
 **Long names (v0.0.11).** When a label would run past the right edge of the preview (or, with several
 cards, into the next card's label to the right), the card name is cut with `...` so the set and the price

@@ -221,6 +221,21 @@ pub fn set_tag(set: Option<&crate::art::SetInfo>) -> String {
     }
 }
 
+/// The status panel's own set line, under the `printed:` (or `guess:`) line: "set: tmp #310" when
+/// the printing is known exactly, "set: mh3 #71?" when it is a guess, "set: ?" when picture
+/// matching found no printing. `tag` is the set tag from `set_tag` (" (tmp #310)", " (mh3 #71?)",
+/// " (?)"); an empty tag (picture matching off, `--method text`) gives None, so no set line.
+/// Cut with "..." when longer than `max_chars`.
+pub fn set_line(tag: &str, max_chars: usize) -> Option<String> {
+    let inner = tag.trim();
+    let inner = inner.strip_prefix('(').unwrap_or(inner);
+    let inner = inner.strip_suffix(')').unwrap_or(inner).trim();
+    if inner.is_empty() {
+        return None;
+    }
+    Some(fit_name("set: ", inner, "", max_chars))
+}
+
 /// Cut `name` with "..." so that `prefix + name + suffix` is at most `max_chars` characters of the
 /// 8 px overlay font. The suffix (a set tag, a price) is kept whole; only when `prefix + suffix`
 /// alone does not fit is the suffix cut too (with "..." as well). The font is 8x8 ASCII, so the
@@ -279,10 +294,19 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     }
     let mut lines: Vec<(String, Rgb<u8>)> = vec![(fit(&head, max_chars), col)];
     if let Some((name, votes)) = &ov.guess {
-        lines.push((fit_name("guess: ", name, &format!("{} x{votes}", ov.guess_set), max_chars), Rgb([255, 255, 255])));
+        lines.push((fit_name("guess: ", name, &format!(" x{votes}"), max_chars), Rgb([255, 255, 255])));
+        // Before the card is printed, its set goes under the guess.
+        if ov.last_printed.is_none() {
+            if let Some(l) = set_line(&ov.guess_set, max_chars) {
+                lines.push((l, Rgb([255, 255, 255])));
+            }
+        }
     }
     if let Some(name) = &ov.last_printed {
-        lines.push((fit_name("printed: ", name, &ov.printed_set, max_chars), Rgb([120, 255, 160])));
+        lines.push((fit_name("printed: ", name, "", max_chars), Rgb([120, 255, 160])));
+        if let Some(l) = set_line(&ov.printed_set, max_chars) {
+            lines.push((l, Rgb([120, 255, 160])));
+        }
     }
     if let Some(p) = &ov.price {
         // "Name: $0.25": the price stays whole, a long name is cut.
@@ -530,6 +554,78 @@ mod tests {
         };
         draw_overlay(&mut img, &ov, 1.0);
         img.save(format!("{dir}/{tag}-multi.png")).unwrap();
+    }
+
+    /// Before/after pictures of the status panel's set line, in scratch/overlay-set/
+    /// (MTGCAT_PANEL_SET_PNG=before|after; skipped otherwise). Cases: single card settled, guess
+    /// (not yet printed), unknown, two cards, long name; at --preview-width 960 and 1920.
+    #[test]
+    fn panel_set_pngs() {
+        let Ok(tag) = std::env::var("MTGCAT_PANEL_SET_PNG") else { return };
+        let root = std::env::var("MTGCAT_SAMPLES_ROOT").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let dir = std::env::var("MTGCAT_PANEL_SET_DIR").unwrap_or_else(|_| format!("{}/scratch/overlay-set", env!("CARGO_MANIFEST_DIR")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let single = |w: u32| {
+            let img = image::open(format!("{root}/samples/multi/side2.jpg")).unwrap().to_rgb8();
+            image::imageops::resize(&img, w, w * 9 / 16, image::imageops::FilterType::Triangle)
+        };
+        let multi = |w: u32| {
+            let img = image::open(format!("{root}/samples/multi/scatter4.jpg")).unwrap().to_rgb8();
+            image::imageops::resize(&img, w, w * 9 / 16, image::imageops::FilterType::Triangle)
+        };
+        let k = |w: u32| w as f32 / 1920.0;
+        let q = |w: u32, x0: f32, y0: f32, x1: f32, y1: f32| -> Quad {
+            let k = k(w);
+            [(x0 * k, y0 * k), (x1 * k, y0 * k), (x1 * k, y1 * k), (x0 * k, y1 * k)]
+        };
+        let mark = |w: u32, track, r: (f32, f32, f32, f32), name: Option<&str>, guess: Option<(&str, u32)>, set: &str| CardMark {
+            track, quad: q(w, r.0, r.1, r.2, r.3), state: if name.is_some() { PState::Confident } else { PState::Reading }, rot180: false,
+            name: name.map(String::from), guess: guess.map(|(g, v)| (g.to_string(), v)), price: None, set_tag: set.into(), reason: String::new(),
+        };
+        for w in [960u32, 1920] {
+            let one = q(w, 425.0, 213.0, 933.0, 912.0);
+            let cases: Vec<(&str, RgbImage, Overlay)> = vec![
+                ("single-settled", single(w), Overlay {
+                    quad: Some(one), state: PState::Confident, last_printed: Some("Static Orb".into()), printed_set: " (tmp #310)".into(),
+                    focus: Some("focus 135 (locked) sharp 84".into()), unique_count: Some(1), ..Default::default()
+                }),
+                ("single-guess", single(w), Overlay {
+                    quad: Some(one), state: PState::Reading, guess: Some(("Strix Serenade".into(), 2)), guess_set: " (mh3 #71?)".into(),
+                    focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default()
+                }),
+                ("single-unknown", single(w), Overlay {
+                    quad: Some(one), state: PState::Confident, last_printed: Some("Thoughtseize".into()), printed_set: " (?)".into(),
+                    focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default()
+                }),
+                ("two-cards", multi(w), Overlay {
+                    cards: vec![
+                        mark(w, 1, (73.0, 217.0, 455.0, 684.0), Some("Path to Exile"), None, " (con #12)"),
+                        mark(w, 2, (567.0, 231.0, 902.0, 700.0), None, Some(("Lightning Bolt", 1)), " (msc #806?)"),
+                    ],
+                    last_printed: Some("Path to Exile".into()), printed_set: " (con #12)".into(),
+                    focus: Some("focus 135 (locked) sharp 84".into()), unique_count: Some(1), ..Default::default()
+                }),
+                ("long-name", single(w), Overlay {
+                    quad: Some(one), state: PState::Confident,
+                    guess: Some(("Asmoranomardicadaistinaculdacar".into(), 2)), guess_set: " (mh3 #71?)".into(),
+                    last_printed: Some("Asmoranomardicadaistinaculdacar".into()), printed_set: " (mh3 #71)".into(),
+                    price: Some("Asmoranomardicadaistinaculdacar: $12.34 (foil $20.00)".into()),
+                    focus: Some("focus 135 (locked) sharp 84".into()), ..Default::default()
+                }),
+            ];
+            for (name, mut img, ov) in cases {
+                draw_overlay(&mut img, &ov, 1.0);
+                img.save(format!("{dir}/{tag}-{name}-{w}.png")).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn set_line_forms() {
+        assert_eq!(set_line(" (tmp #310)", 58).as_deref(), Some("set: tmp #310"));
+        assert_eq!(set_line(" (mh3 #71?)", 58).as_deref(), Some("set: mh3 #71?"));
+        assert_eq!(set_line(" (?)", 58).as_deref(), Some("set: ?"));
+        assert_eq!(set_line("", 58), None);
     }
 
     #[test]

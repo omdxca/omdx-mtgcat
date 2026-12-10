@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.15 (2026-12-10)
+
+- **Set on its own line in the preview's status panel.** The bottom-left panel now shows the set of the last
+  printed card on a new line directly under `printed: ` (or under `guess: ` while nothing is printed yet),
+  instead of in parentheses after the name: `set: tmp #310` when the printing is known exactly,
+  `set: mh3 #71?` when it is only a guess, `set: ?` when picture matching found no printing. No set line
+  with `--method text`. The tag comes from the same `set_tag` as the labels above the cards. With
+  `--max-card-count` 2 or more, the panel's `printed:` line now also carries the set of the last printed
+  card (it was missing there before). The panel grows by one line; long lines are cut with `...`.
+
 ## 0.0.14 (2026-12-09)
 
 - **Shorter README.** The README now only covers what mtgcat is, the demo gifs, downloading, installing, the

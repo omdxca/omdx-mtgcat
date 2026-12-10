@@ -500,6 +500,8 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
             slots[si].set_tag = slot_set_tag(picture_on, &slots[si], &id.name);
             slots[si].price = None;
             ov.last_printed = Some(id.name.clone());
+            // The status panel's "set:" line for the last printed card (same tag as its label).
+            ov.printed_set = slots[si].set_tag.clone();
             push(&mut ov, &slots);
             let link = a.link.then(|| link_for(p.catalog, &id, &att));
             let mut rec = record(kind, &id, previous.as_deref(), &att, votes, session, source, a.set, link.clone());
