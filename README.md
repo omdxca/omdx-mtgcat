@@ -1,6 +1,6 @@
 # mtgcat
 
-Hold a Magic: The Gathering card in front of a USB camera and `mtgcat` prints its name, optionally with the
+Hold a MTG card in front of a USB camera and `mtgcat` prints its name, optionally with the
 set and collector number, the Scryfall page and the price. It recognises cards by their title or picture, one
 card or several at once.
 
