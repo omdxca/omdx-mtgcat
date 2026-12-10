@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.9 (2026-12-09)
+
+- **Preview: `Unique: N` count in the top-right corner.** N is the number of distinct cards printed so
+  far by this run of mtgcat (a session is one run). Shown by default in single-card and
+  `--multiple-cards` mode, with or without `--unique`; `--no-count-preview` hides it. Same key as
+  `--unique`: the card name, or with `--set` the printing when it is known exactly. A correction moves
+  the count from the wrong name to the right one (no double count), unless the wrong name was also
+  printed by another card of this run. Cards preloaded from an existing `-o` file by `--unique` and not
+  printed are not counted. The count is kept by the preview itself, so it does not depend on the
+  overlay updates of the recognition loop.
+
 ## 0.0.8 (2026-12-09)
 
 - **Fix: `--price` no longer doubles the cards in json, jsonl, yaml, csv and html output.** The price was

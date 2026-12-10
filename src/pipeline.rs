@@ -643,6 +643,13 @@ pub(crate) fn preview_prices(p: &Pipeline) -> bool {
     p.args.include_price_preview && p.preview.is_some()
 }
 
+/// The preview's "Unique: N": a `card` (previous None) or `corrected` event was written.
+pub(crate) fn note_printed(p: &Pipeline, rec: &Record, previous: Option<&str>) {
+    if let Some(h) = &p.preview {
+        h.note_printed(rec.session, key_of(&rec.id.name, p.args.set, rec.set), previous);
+    }
+}
+
 pub(crate) fn suppressed(unique: Option<&mut Unique>, rec: &Record, previous: Option<&str>, verbose: u8) -> bool {
     let Some(u) = unique else { return false };
     let key = key_of(&rec.id.name, u.by_set(), rec.set);
@@ -943,6 +950,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                     }
                     p.stats.printed += 1;
                     out.emit(&rec)?;
+                    note_printed(p, &rec, None);
                 }
                 StreamEvent::Corrected { session, id, previous, votes } => {
                     if !accepted(&id.name) {
@@ -964,6 +972,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                     }
                     p.stats.corrected += 1;
                     out.emit(&rec)?;
+                    note_printed(p, &rec, Some(&previous));
                 }
                 _ => {}
             }

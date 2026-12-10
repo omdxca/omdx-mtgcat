@@ -1,4 +1,4 @@
-.TH MTGCAT 1 "December 2026" "mtgcat 0.0.8" "User Commands"
+.TH MTGCAT 1 "December 2026" "mtgcat 0.0.9" "User Commands"
 .SH NAME
 mtgcat \- print the name of the Magic: The Gathering card in front of a USB camera
 .SH SYNOPSIS
@@ -138,6 +138,9 @@ With \fB\-\-multiple\-cards\fR: at most N cards per frame (default 9).
 .B \-\-include\-price\-preview
 Show the USD price of the recognized card (each card with \fB\-\-multiple\-cards\fR) on the \fB\-\-preview\fR overlay: the printing's price when \fB\-\-set\fR knows it exactly, else the range over all printings. Looked up on Scryfall (cached), also for \fB\-\-unique\fR repeats; prints nothing (\fB\-\-price\fR prints prices). Needs \fB\-\-preview\fR or \fBmtgcat mpv|vlc\fR.
 .TP
+.B \-\-no\-count\-preview
+Hide the \fBUnique: N\fR count in the top\-right corner of the \fB\-\-preview\fR overlay (shown by default, in single\-card and \fB\-\-multiple\-cards\fR mode, with or without \fB\-\-unique\fR). N is the number of distinct cards printed so far by this run of mtgcat (a session is one run). It uses the same key as \fB\-\-unique\fR: the card name, or with \fB\-\-set\fR the printing (name, set, collector number) when the picture match knows it exactly. A correction moves the count from the wrong name to the right one, so it is not counted twice (unless the wrong name was also printed by another card of this run). Cards that \fB\-\-unique\fR loads from an existing \fB\-o\fR file and does not print are not counted. Needs \fB\-\-preview\fR or \fBmtgcat mpv|vlc\fR.
+.TP
 .B \-\-price\-cache \fIDIR\fR|none
 Where \fB\-\-price\fR keeps its cache (default ~/.cache/mtgcat/prices, honouring XDG_CACHE_HOME).
 .TP
@@ -163,7 +166,7 @@ mtgcat \-\-preview
 mpv \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-vo=kitty \-\-vo\-kitty\-use\-shm=yes http://127.0.0.1:8090/
 .fi
 .PP
-URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /raw.jpg (camera frame without overlay), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, the last printed name and, with \fB\-\-include\-price\-preview\fR, the price. With \fB\-\-multiple\-cards\fR each card has its own outline and a label above it (number and name or guess, price below). The preview has no authentication; keep it on localhost unless the network is trusted.
+URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /raw.jpg (camera frame without overlay), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, the last printed name and, with \fB\-\-include\-price\-preview\fR, the price. With \fB\-\-multiple\-cards\fR each card has its own outline and a label above it (number and name or guess, price below). The top\-right corner shows \fBUnique: N\fR, the distinct cards printed so far by this run (hidden with \fB\-\-no\-count\-preview\fR). The preview has no authentication; keep it on localhost unless the network is trusted.
 .SH VIEWER SUBCOMMANDS
 .B mtgcat mpv
 and

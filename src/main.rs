@@ -396,7 +396,13 @@ fn real_main() -> Result<i32> {
         let dev = run_args.device.clone().unwrap_or_else(capture::v4l::default_device);
         let (w, h) = parse_size(&run_args.size);
         let hub = run_args.preview.as_ref().map(|_| {
-            preview::Hub::new(preview::PreviewConfig { fps: run_args.preview_fps.clamp(0.5, 30.0), width: run_args.preview_width.clamp(160, 1920), ..Default::default() })
+            preview::Hub::new(preview::PreviewConfig {
+                fps: run_args.preview_fps.clamp(0.5, 30.0),
+                width: run_args.preview_width.clamp(160, 1920),
+                count_by_set: run_args.set,
+                show_count: !run_args.no_count_preview,
+                ..Default::default()
+            })
         });
         // Remember the camera's focus/exposure settings before the stream starts (starting it
         // resets autofocus on this camera), and put them back on exit.

@@ -91,13 +91,16 @@ pub struct Overlay {
     pub price: Option<String>,
     /// `--multiple-cards`: every card in view (then `quad` is unused).
     pub cards: Vec<CardMark>,
+    /// "Unique: N" in the top-right corner: distinct cards printed this run. None = hidden
+    /// (`--no-count-preview`).
+    pub unique_count: Option<usize>,
     /// When the pipeline last updated this (the encoder drops the outline when stale).
     pub updated: Instant,
 }
 
 impl Default for Overlay {
     fn default() -> Self {
-        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, price: None, cards: Vec::new(), updated: Instant::now() }
+        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, price: None, cards: Vec::new(), unique_count: None, updated: Instant::now() }
     }
 }
 
@@ -263,6 +266,21 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     for (i, (s, c)) in lines.iter().enumerate() {
         draw_text(img, pad, pad + (i as u32 * lh) as i32, s, ts, *c);
     }
+    // "Unique: N", top-right corner, drawn last so it stays readable over a card label there.
+    if let Some(n) = ov.unique_count {
+        draw_unique_count(img, n);
+    }
+}
+
+/// "Unique: N" on a shaded box in the top-right corner, the same letter size as the top-left panel.
+pub fn draw_unique_count(img: &mut RgbImage, n: usize) {
+    let ts = (img.width() / 480).max(1);
+    let pad = 4 * ts as i32;
+    let s = format!("Unique: {n}");
+    let bw = text_width(&s, ts) + 2 * pad as u32;
+    let x = img.width().saturating_sub(bw) as i32;
+    shade_rect(img, x, 0, bw, 10 * ts + 2 * pad as u32);
+    draw_text(img, x + pad, pad, &s, ts, Rgb([255, 255, 255]));
 }
 
 #[cfg(test)]
@@ -368,6 +386,23 @@ mod tests {
         let ov = Overlay { price: Some("Fog: $0.25".into()), ..Default::default() };
         draw_overlay(&mut img, &ov, 1.0);
         assert!(img.pixels().filter(|p| **p == Rgb([255, 215, 120])).count() > 40);
+    }
+
+    #[test]
+    fn unique_count_is_drawn_top_right_and_can_be_hidden() {
+        let count = |img: &RgbImage| {
+            let w = img.width();
+            (w / 2..w).flat_map(|x| (0..30).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == Rgb([255, 255, 255])).count()
+        };
+        let mut a = RgbImage::from_pixel(960, 540, Rgb([0, 0, 0]));
+        draw_overlay(&mut a, &Overlay::default(), 1.0);
+        assert_eq!(count(&a), 0, "hidden: nothing top-right");
+        let mut b = RgbImage::from_pixel(960, 540, Rgb([0, 0, 0]));
+        draw_overlay(&mut b, &Overlay { unique_count: Some(12), ..Default::default() }, 1.0);
+        assert!(count(&b) > 40, "Unique: 12 top-right ({} px)", count(&b));
+        // top-left status panel is unchanged by the count
+        let left = |img: &RgbImage| (0..200).flat_map(|x| (0..30).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == PState::Searching.color()).count();
+        assert_eq!(left(&a), left(&b));
     }
 
     #[test]

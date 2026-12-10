@@ -111,6 +111,7 @@ mtgcat devices                             # list cameras
 | `--unique` | Print each card only the first time it is seen ([details](#unique-cards---unique-off-by-default)) |
 | `--multiple-cards [--max-cards N]` | Find and follow every card in view, not just one ([details](#several-cards-at-once---multiple-cards-off-by-default)) |
 | `--include-price-preview` | Show each recognized card's USD price on the preview (prints no prices; `--price` does) |
+| `--no-count-preview` | Hide the `Unique: N` count (top-right of the preview): distinct cards printed so far this run |
 | `--focus auto\|sweep\|N` | Lens focus (default `sweep`; see [Focus](#focus-the-c920-starts-out-blurry-for-close-cards)) |
 | `--preview [ADDR]` | Serve an MJPEG preview of the camera (default `127.0.0.1:8090`) |
 | `--input FILE\|DIR [--sequence]` | Read image files instead of the camera |
@@ -142,6 +143,14 @@ under each card's label with `--multiple-cards`): the printing's price when `--s
 the range over all printings (`$0.25-$14.99`). It looks the price up on Scryfall (cached for a day) even
 for `--unique` repeats, so the overlay always shows the card in view, but it prints nothing; `--price`
 prints prices. Without `--preview` (or `mtgcat mpv|vlc`) it does nothing.
+
+**Unique count.** The preview shows `Unique: N` in the top-right corner: the number of distinct cards
+printed so far by this run of mtgcat (a session is one run). It is always shown, in single-card and
+`--multiple-cards` mode and whether or not `--unique` is on; `--no-count-preview` hides it. It uses the
+same key as `--unique` (the card name; with `--set`, the printing when the picture match knows it
+exactly). A correction moves the count from the wrong name to the right one instead of counting both,
+unless the wrong name was also printed by another card of this run. Cards that `--unique` loads from an
+existing `-o` file, and does not print, are not counted.
 
 Options: `--preview [ADDR]` (use `0.0.0.0:8090` to share on the LAN; there is no password, so mtgcat warns), `--preview-fps N` (default 10), `--preview-width PX` (default 960). With nobody connected the preview costs nothing; with a viewer it uses roughly 20% of one core in its own thread, and a slow viewer only drops its own frames. While cards are being recognized the recognition runs at a lower CPU priority (since v0.0.8), so the picture search and tesseract do not stall the stream, and the overlay is steady: an outline or card mark stays 0.9 s after the last detection, a new colour must last 0.4 s, and outlines glide instead of jumping.
 

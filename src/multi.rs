@@ -472,6 +472,7 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                 p.stats.corrected += 1;
             }
             out.emit(&rec)?;
+            crate::pipeline::note_printed(p, &rec, previous.as_deref());
             if a.once {
                 return Ok(0);
             }

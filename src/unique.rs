@@ -226,6 +226,34 @@ impl Unique {
     }
 }
 
+/// The preview's "Unique: N": distinct cards printed (written to the output) by this run of the
+/// program. Same keys and same correction handling as `--unique`, but it is always kept, whether or
+/// not `--unique` is on, and never loads an `-o` file: only events this run wrote count.
+pub struct SessionCount {
+    run: Unique,
+}
+
+impl SessionCount {
+    pub fn new(by_set: bool) -> Self {
+        SessionCount { run: Unique::new(by_set) }
+    }
+
+    /// A `card` event was written.
+    pub fn printed_card(&mut self, session: u64, k: Key) {
+        self.run.card_in(session, k);
+    }
+
+    /// A `corrected` event was written (the session's printed card turned out to be another card).
+    pub fn printed_correction(&mut self, session: u64, k: Key, previous: &str) {
+        self.run.corrected_in(session, k, previous);
+    }
+
+    /// Distinct cards printed so far this run.
+    pub fn count(&self) -> usize {
+        self.run.seen.len()
+    }
+}
+
 /// One card or corrected event read back from an output file.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct FileEvent {
@@ -770,6 +798,75 @@ mod tests {
         std::fs::write(&p, "<tr class=\"card\"><td>x</td></tr>").unwrap();
         u.preload(&p, Format::Html).unwrap();
         assert!(u.seen_keys().is_empty());
+    }
+
+    #[test]
+    fn session_count_dedupes_repeats() {
+        let mut c = SessionCount::new(false);
+        assert_eq!(c.count(), 0);
+        c.printed_card(1, name("Fear"));
+        c.printed_card(2, name("Fear"));
+        c.printed_card(3, name("Retribution of the Ancients"));
+        assert_eq!(c.count(), 2);
+    }
+
+    #[test]
+    fn session_count_with_set_counts_exact_printings() {
+        let mut c = SessionCount::new(true);
+        c.printed_card(1, pr("Fog", "m10", "1"));
+        c.printed_card(2, pr("Fog", "7ed", "2"));
+        c.printed_card(3, pr("Fog", "m10", "1"));
+        assert_eq!(c.count(), 2, "two exact printings");
+        c.printed_card(4, name("Fog"));
+        assert_eq!(c.count(), 2, "an unsure set is covered by the printings");
+        // without --set the same cards are one
+        let mut c = SessionCount::new(false);
+        c.printed_card(1, key_for("Fog", false, Some(("m10", "1", "exact"))));
+        c.printed_card(2, key_for("Fog", false, Some(("7ed", "2", "exact"))));
+        assert_eq!(c.count(), 1);
+    }
+
+    #[test]
+    fn session_count_correction_moves_the_count() {
+        let mut c = SessionCount::new(false);
+        c.printed_card(1, name("Lightning Helix"));
+        c.printed_correction(1, name("Lightning Bolt"), "Lightning Helix");
+        assert_eq!(c.count(), 1, "the wrong name is replaced, not added");
+        // wrong name really printed earlier by another session: it stays counted
+        let mut c = SessionCount::new(false);
+        c.printed_card(1, name("Lightning Helix"));
+        c.printed_card(2, name("Shock"));
+        c.printed_correction(2, name("Opt"), "Shock");
+        assert_eq!(c.count(), 2, "Helix and Opt");
+        // corrected to a card already printed: no double count
+        let mut c = SessionCount::new(false);
+        c.printed_card(1, name("Lightning Bolt"));
+        c.printed_card(2, name("Lightning Helix"));
+        c.printed_correction(2, name("Lightning Bolt"), "Lightning Helix");
+        assert_eq!(c.count(), 1);
+    }
+
+    #[test]
+    fn session_count_ignores_cards_preloaded_by_unique() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.txt");
+        std::fs::write(&p, "Fog\nOpt\n").unwrap();
+        let mut u = Unique::new(false);
+        u.preload(&p, Format::Txt).unwrap();
+        let mut c = SessionCount::new(false);
+        // session 1: Fog is in the file, --unique does not print it -> not counted
+        assert_eq!(u.card_in(1, name("Fog")), Decision::Suppress);
+        assert_eq!(c.count(), 0);
+        // session 2: Shock is printed
+        assert_eq!(u.card_in(2, name("Shock")), Decision::Emit);
+        c.printed_card(2, name("Shock"));
+        assert_eq!(c.count(), 1);
+        // session 3: a repeat of Shock within the run is not printed
+        assert_eq!(u.card_in(3, name("Shock")), Decision::Suppress);
+        assert_eq!(c.count(), 1);
+        // session 1 is corrected to Opt (in the file): --unique does not print it
+        assert_eq!(u.corrected_in(1, name("Opt"), "Fog"), Decision::Suppress);
+        assert_eq!(c.count(), 1);
     }
 
     #[test]

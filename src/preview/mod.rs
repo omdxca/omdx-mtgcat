@@ -33,11 +33,16 @@ pub struct PreviewConfig {
     pub fps: f32,
     pub width: u32,
     pub quality: u8,
+    /// "Unique: N" counts printings (name, set, collector number) when known exactly, as `--unique`
+    /// does with `--set`; otherwise card names.
+    pub count_by_set: bool,
+    /// Draw "Unique: N" (off with `--no-count-preview`).
+    pub show_count: bool,
 }
 
 impl Default for PreviewConfig {
     fn default() -> Self {
-        PreviewConfig { fps: 10.0, width: 960, quality: 72 }
+        PreviewConfig { fps: 10.0, width: 960, quality: 72, count_by_set: false, show_count: true }
     }
 }
 
@@ -67,6 +72,9 @@ pub struct Hub {
     connections: AtomicUsize,
     raw: Mutex<RawSlot>,
     overlay: Mutex<stabilize::Stabilizer>,
+    /// Distinct cards printed this run ("Unique: N", top-right), and whether to draw it.
+    printed: Mutex<crate::unique::SessionCount>,
+    show_count: bool,
     out: Mutex<OutSlot>,
     out_cv: Condvar,
     stop: AtomicBool,
@@ -80,6 +88,8 @@ impl Hub {
             connections: AtomicUsize::new(0),
             raw: Mutex::new(RawSlot { seq: 0, frame: None, last_push: None, last_mjpg: None }),
             overlay: Mutex::new(stabilize::Stabilizer::default()),
+            printed: Mutex::new(crate::unique::SessionCount::new(cfg.count_by_set)),
+            show_count: cfg.show_count,
             out: Mutex::new(OutSlot { seq: 0, jpeg: None }),
             out_cv: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -92,6 +102,20 @@ impl Hub {
 
     pub fn set_overlay(&self, ov: Overlay) {
         self.overlay.lock().unwrap().update(ov);
+    }
+
+    /// A `card` (previous None) or `corrected` event was written to the output.
+    pub fn note_printed(&self, session: u64, key: crate::unique::Key, previous: Option<&str>) {
+        let mut c = self.printed.lock().unwrap();
+        match previous {
+            Some(prev) => c.printed_correction(session, key, prev),
+            None => c.printed_card(session, key),
+        }
+    }
+
+    /// The count to draw; None when hidden.
+    pub fn unique_count(&self) -> Option<usize> {
+        self.show_count.then(|| self.printed.lock().unwrap().count())
     }
 
     /// Cheap check for the capture thread: is a raw copy wanted right now?
@@ -228,6 +252,7 @@ pub fn render(hub: &Hub, kind: RawKind, data: &[u8]) -> Option<Vec<u8>> {
     }
     let t_rs = t0.elapsed();
     let scale = img.width() as f32 / full_w as f32;
+    ov.unique_count = hub.unique_count();
     draw_overlay(&mut img, &ov, scale);
     let t1 = Instant::now();
     let out = encode_jpeg(&img, hub.cfg.quality);
@@ -487,7 +512,7 @@ mod tests {
 
     #[test]
     fn render_draws_overlay_and_shrinks() {
-        let hub = Hub::new(PreviewConfig { fps: 10.0, width: 320, quality: 80 });
+        let hub = Hub::new(PreviewConfig { fps: 10.0, width: 320, quality: 80, ..Default::default() });
         let src = encode_jpeg(&RgbImage::from_pixel(1280, 720, Rgb([20, 20, 20])), 90).unwrap();
         let mut ov = Overlay::default();
         ov.quad = Some([(400.0, 100.0), (800.0, 100.0), (800.0, 660.0), (400.0, 660.0)]);
@@ -589,7 +614,7 @@ mod tests {
     /// during a picture search). Run by hand: `cargo test --release stress -- --ignored --nocapture`.
     /// Returns (parts, median gap, 95th percentile, longest gap), in ms.
     fn stream_gaps_under_load(nice_load: bool, secs: u64) -> (usize, u128, u128, u128) {
-        let hub = Hub::new(PreviewConfig { fps: 15.0, width: 960, quality: 72 });
+        let hub = Hub::new(PreviewConfig { fps: 15.0, width: 960, quality: 72, ..Default::default() });
         let addr = serve(hub.clone(), "127.0.0.1:0").unwrap();
         let (h1, h2) = (hub.clone(), hub.clone());
         let mut img = RgbImage::new(1280, 720);

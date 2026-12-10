@@ -363,6 +363,13 @@ pub struct RunArgs {
     /// also for --unique repeats). Does not print prices; --price does that
     #[arg(long)]
     pub include_price_preview: bool,
+    /// Hide the "Unique: N" count in the top-right corner of the --preview overlay: the distinct
+    /// cards printed so far by this run (a session is one run of mtgcat). Same key as --unique: the
+    /// card name, or with --set the printing when it is known exactly. A correction moves the count
+    /// from the wrong name to the right one; cards loaded from an existing -o file by --unique are
+    /// not counted
+    #[arg(long)]
+    pub no_count_preview: bool,
     /// Title reader for --method text|both
     #[arg(long, value_enum, default_value_t = ReaderMode::Auto)]
     pub reader: ReaderMode,
