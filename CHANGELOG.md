@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.11 (2026-12-09)
+
+- **Preview: the set on the card labels.** With picture matching on (`--method image` or `--method
+  both`), the preview shows the set and collector number after each card name, in the same forms as
+  the text output: `Strix Serenade (mh3 #71)` when the printing is known exactly, `(mh3 #71?)` when the
+  best printing is only a guess (other printings share the art, or the index does not list every
+  printing), and `(?)` when picture matching found no printing for that name. This does not need
+  `--set` (which only adds the set to the printed output). With `--method text` there is no set, so no
+  tag. Single-card mode: on the `guess:` and `printed:` lines of the status panel (bottom-left).
+  Multi-card mode (`--max-card-count` 2 or more): on each card's label above it.
+- **Preview: long labels no longer run off the edge.** A label that does not fit (the frame's right
+  edge, or in multi-card mode the next card's label to the right) cuts the card NAME with `...` (the
+  8x8 overlay font has only ASCII, no ellipsis glyph) so the set and the price stay whole. In
+  multi-card mode the letters get smaller first (down to 8 px) before the name is cut. The price line
+  of the status panel (`price: Name: $12.34 (foil $20.00)`) also cuts the name instead of the price.
+  Set or price are cut only when even an empty name does not fit.
+
 ## 0.0.10 (2026-12-09)
 
 - **Detection: cards whose border blends into the background.** Black-bordered cards on a dark mat

@@ -20,7 +20,7 @@ use crate::capture::{Frame, FrameSource};
 use crate::cli::Method;
 use crate::output::{now_ts, Output};
 use crate::pipeline::{confirm, link_for, preview_prices, price_lookup, record, suppressed, whole_is_card, Attempt, Pipeline, PriceCtx, PriceMeta};
-use crate::preview::overlay::{CardMark, Overlay, PState};
+use crate::preview::overlay::{self, CardMark, Overlay, PState};
 use crate::stream::{CardStream, StreamEvent};
 use crate::tracker::{Track, TrackConfig};
 use crate::unique::Unique;
@@ -56,6 +56,10 @@ struct Slot {
     rot180: bool,
     printed: Option<String>,
     price: Option<String>,
+    /// Preview set tag of the printed name (" (mh3 #71)", " (mh3 #71?)", " (?)").
+    set_tag: String,
+    /// Latest picture-match set tag per name read in this slot's session.
+    pic_sets: std::collections::HashMap<String, String>,
     crosschecked: bool,
     seen: (Option<String>, Option<String>),
     card: Option<image::RgbImage>,
@@ -118,6 +122,16 @@ fn pick_reads(slots: &[Slot], t: f64, read_interval: f64, all: bool) -> Vec<usiz
     due.into_iter().take(n).map(|d| d.2).collect()
 }
 
+/// Preview set tag for `name` in this slot: the picture match's set when picture matching named
+/// this card in the slot's session; " (?)" when picture matching is on but gave no printing for
+/// it; empty with `--method text` (no picture matching, so no set is known).
+fn slot_set_tag(picture_on: bool, s: &Slot, name: &str) -> String {
+    if !picture_on {
+        return String::new();
+    }
+    s.pic_sets.get(name).cloned().unwrap_or_else(|| " (?)".to_string())
+}
+
 pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, prices: &mut Option<PriceCtx>, mut unique: Option<&mut Unique>) -> Result<i32> {
     let a = p.args.clone();
     let per_file = !live && !a.sequence;
@@ -139,6 +153,7 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
     if live && !a.quiet {
         eprintln!("mtgcat: watching the camera for several cards (Ctrl-C to stop)");
     }
+    let picture_on = p.art.is_some();
     let push = |ov: &mut Overlay, slots: &[Slot]| {
         if let Some(h) = &hub {
             ov.cards = slots
@@ -152,6 +167,11 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                     name: s.printed.clone(),
                     guess: if s.printed.is_none() { s.stream.voter.leader().map(|(n, v)| (n.to_string(), v)) } else { None },
                     price: s.price.clone(),
+                    set_tag: match (&s.printed, s.stream.voter.leader()) {
+                        (Some(_), _) => s.set_tag.clone(),
+                        (None, Some((g, _))) => slot_set_tag(picture_on, s, g),
+                        (None, None) => String::new(),
+                    },
                     reason: s.reason.clone(),
                 })
                 .collect();
@@ -243,6 +263,8 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                         rot180: false,
                         printed: None,
                         price: None,
+                        set_tag: String::new(),
+                        pic_sets: Default::default(),
                         crosschecked: false,
                         seen: (None, None),
                         card: None,
@@ -279,6 +301,8 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                     s.session = next_session;
                     s.printed = None;
                     s.price = None;
+                    s.set_tag.clear();
+                    s.pic_sets.clear();
                     s.crosschecked = false;
                     s.seen = (None, None);
                     new_card = true;
@@ -399,6 +423,11 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
         let sessions: Vec<u64> = atts.iter().map(|x| x.0).collect();
         for (ai, (session, att)) in atts.into_iter().enumerate() {
             let Some(si) = slots.iter().position(|s| s.session == session) else { continue }; // that card left
+            if let Some(h) = att.art.as_ref() {
+                if h.accepted {
+                    slots[si].pic_sets.insert(h.id.name.clone(), overlay::set_tag(h.set.as_ref()));
+                }
+            }
             {
                 let s = &mut slots[si];
                 s.rot180 = att.orient == Orient::Rot180;
@@ -467,6 +496,7 @@ pub fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, l
                 continue;
             }
             slots[si].printed = Some(id.name.clone());
+            slots[si].set_tag = slot_set_tag(picture_on, &slots[si], &id.name);
             slots[si].price = None;
             ov.last_printed = Some(id.name.clone());
             push(&mut ov, &slots);
@@ -507,7 +537,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn max_card_count_caps_the_cards_kept() {
         // four separate card-shaped outlines, best-scoring first
         let cands: Vec<(Quad, f32)> = (0..4).map(|i| (rect(i as f32 * 100.0, 0.0, 63.0, 88.0), 2.0 - i as f32 * 0.1)).collect();
@@ -518,6 +547,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn detections_match_the_nearest_card_of_similar_size() {
         let slots = vec![rect(0.0, 0.0, 63.0, 88.0), rect(100.0, 0.0, 63.0, 88.0)];
         // moved a little, in the other order, plus a new card far away

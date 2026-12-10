@@ -196,7 +196,7 @@ mod tests {
     }
 
     fn mark(track: u32, x: f32, state: PState) -> CardMark {
-        CardMark { track, quad: quad(x), state, rot180: false, name: None, guess: None, price: None, reason: String::new() }
+        CardMark { track, quad: quad(x), state, rot180: false, name: None, guess: None, price: None, set_tag: String::new(), reason: String::new() }
     }
 
     fn ms(n: u64) -> Duration {

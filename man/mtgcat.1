@@ -1,4 +1,4 @@
-.TH MTGCAT 1 "December 2026" "mtgcat 0.0.10" "User Commands"
+.TH MTGCAT 1 "December 2026" "mtgcat 0.0.11" "User Commands"
 .SH NAME
 mtgcat \- print the name of the Magic: The Gathering card in front of a USB camera
 .SH SYNOPSIS
@@ -173,7 +173,7 @@ mtgcat \-\-preview
 mpv \-\-profile=low\-latency \-\-demuxer\-lavf\-format=mpjpeg \-\-vo=kitty \-\-vo\-kitty\-use\-shm=yes http://127.0.0.1:8090/
 .fi
 .PP
-URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /raw.jpg (camera frame without overlay), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, the last printed name and, with \fB\-\-include\-price\-preview\fR, the price. With \fB\-\-max\-card\-count\fR 2 or more each card has its own outline and a label above it (number and name or guess, price below). A status panel in the bottom\-left corner shows the state (SEARCHING, or N CARDS: N NAMED), the last printed name, the price and the focus and sharpness line; card labels are drawn over it. The top\-right corner shows \fBUnique: N\fR, the distinct cards printed so far by this run (hidden with \fB\-\-no\-count\-preview\fR). The preview has no authentication; keep it on localhost unless the network is trusted.
+URLs: / and /stream.mjpg (stream), /snapshot.jpg (one frame), /raw.jpg (camera frame without overlay), /view (HTML page). Frames carry an overlay: the card outline (grey none, orange poor picture, yellow reading, green confident), the cyan title box, the leading guess with votes, the last printed name and, with \fB\-\-include\-price\-preview\fR, the price. With \fB\-\-max\-card\-count\fR 2 or more each card has its own outline and a label above it (number and name or guess, price below). A status panel in the bottom\-left corner shows the state (SEARCHING, or N CARDS: N NAMED), the last printed name, the price and the focus and sharpness line; card labels are drawn over it. The top\-right corner shows \fBUnique: N\fR, the distinct cards printed so far by this run (hidden with \fB\-\-no\-count\-preview\fR). The preview has no authentication; keep it on localhost unless the network is trusted. Since v0.0.11, with picture matching on (\fB\-\-method image|both\fR) the guess and printed names and each card's label also show the set: \fBStrix Serenade (mh3 #71)\fR when the printing is known exactly, \fB(mh3 #71?)\fR when the best printing is only a guess, \fB(?)\fR when no printing was found for that name; also without \fB\-\-set\fR, and no tag with \fB\-\-method text\fR. A label that would run past the right edge (or into the next card's label) cuts the card name with \fB...\fR so the set and the price stay whole.
 .SH VIEWER SUBCOMMANDS
 .B mtgcat mpv
 and

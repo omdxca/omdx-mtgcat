@@ -153,6 +153,20 @@ the range over all printings (`$0.25-$14.99`). It looks the price up on Scryfall
 for `--unique` repeats, so the overlay always shows the card in view, but it prints nothing; `--price`
 prints prices. Without `--preview` (or `mtgcat mpv|vlc`) it does nothing.
 
+**Set on the labels (v0.0.11).** With picture matching on (`--method image` or `--method both`), the
+preview adds the set and collector number after each card name, in the same forms as the text output:
+`Strix Serenade (mh3 #71)` when the printing is known exactly, `(mh3 #71?)` when the best printing is only
+a guess, and `(?)` when picture matching found no printing for that name. This works whether or not
+`--set` is given (`--set` only adds the set to the printed output). With `--method text` no set is known,
+so no tag is shown. Single-card mode shows it on the `guess:` and `printed:` lines of the status panel
+(bottom-left); with `--max-card-count` 2 or more each card's label above it shows it.
+
+**Long names (v0.0.11).** When a label would run past the right edge of the preview (or, with several
+cards, into the next card's label to the right), the card name is cut with `...` so the set and the price
+stay fully visible: `price: Asmoranomardicadaistinacul...: $12.34 (foil $20.00)`. With several cards the
+letters are made smaller first. The preview is 960 px wide by default and the overlay letters are 16 px
+wide there, so about 58 characters fit on a line.
+
 **Unique count.** The preview shows `Unique: N` in the top-right corner: the number of distinct cards
 printed so far by this run of mtgcat (a session is one run). It is always shown, in single-card and
 single-card and multi-card mode and whether or not `--unique` is on; `--no-count-preview` hides it. It uses the

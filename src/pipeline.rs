@@ -667,6 +667,14 @@ pub(crate) fn save_scan(p: &mut Pipeline, rec: &mut Record, track: Option<u32>, 
     rec.image = path.map(|p| p.display().to_string());
 }
 
+/// Preview set tag for a card name (single-card mode), see `multi::slot_set_tag`.
+fn preview_set_tag(p: &Pipeline, pic_sets: &std::collections::HashMap<String, String>, name: &str) -> String {
+    if p.art.is_none() {
+        return String::new();
+    }
+    pic_sets.get(name).cloned().unwrap_or_else(|| " (?)".to_string())
+}
+
 /// `--unique`: true when this card or corrected event is a repeat and must not be written
 /// (nor priced). `previous` is set for corrections.
 /// --include-price-preview with a preview to show it on.
@@ -732,6 +740,8 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
     // --method both: title read once more after the picture printed; names each method gave this session.
     let mut crosschecked = false;
     let mut seen: (Option<String>, Option<String>) = (None, None);
+    // Preview set tags: the latest accepted picture match's set per card name, this card session.
+    let mut pic_sets: std::collections::HashMap<String, String> = Default::default();
     let mut focus_roi: Option<Quad> = None;
     let mut focus_last: Option<Quad> = None;
     let hub = p.preview.clone();
@@ -851,6 +861,9 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             }
             p.shots.keep_only(stream.tracker.session);
             ov.price = None;
+            ov.guess_set.clear();
+            ov.printed_set.clear();
+            pic_sets.clear();
             crosschecked = false;
             seen = (None, None);
         }
@@ -956,6 +969,11 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                 }
                 continue;
             }
+            if let Some(h) = att.art.as_ref() {
+                if h.accepted {
+                    pic_sets.insert(h.id.name.clone(), crate::preview::overlay::set_tag(h.set.as_ref()));
+                }
+            }
             p.stats.confident += 1;
             let id = att.id().unwrap().clone();
             if a.method == Method::Both {
@@ -976,6 +994,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             }
             let ev = stream.observe_read(&id, p.is_strong(&att));
             ov.guess = stream.voter.leader().map(|(n, v)| (n.to_string(), v));
+            ov.guess_set = ov.guess.as_ref().map_or(String::new(), |(n, _)| preview_set_tag(p, &pic_sets, n));
             push(&mut ov);
             let Some(ev) = ev else { continue };
             let source = (!live).then_some(label.as_str());
@@ -988,6 +1007,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                         continue;
                     }
                     ov.last_printed = Some(id.name.clone());
+                    ov.printed_set = preview_set_tag(p, &pic_sets, &id.name);
                     push(&mut ov);
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
                     let mut rec = record("card", &id, None, &att, votes, session, source, a.set, link.clone());
@@ -1010,6 +1030,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                         continue;
                     }
                     ov.last_printed = Some(id.name.clone());
+                    ov.printed_set = preview_set_tag(p, &pic_sets, &id.name);
                     push(&mut ov);
                     let link = a.link.then(|| link_for(p.catalog, &id, &att));
                     let mut rec = record("corrected", &id, Some(&previous), &att, votes, session, source, a.set, link.clone());

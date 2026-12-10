@@ -56,20 +56,29 @@ pub struct CardMark {
     pub guess: Option<(String, u32)>,
     /// `--include-price-preview`: short USD price.
     pub price: Option<String>,
+    /// Set tag after the name: " (mh3 #71)", " (mh3 #71?)" or " (?)"; empty when picture
+    /// matching is off (`--method text`).
+    pub set_tag: String,
     pub reason: String,
 }
 
 impl CardMark {
-    /// `#1 Counterspell`, `#2 Opt? x1` (a guess and its votes), `#3 blurry`, `#4 reading`.
+    /// (`#N `, the name or state text): the second part is what gets cut when the label is too wide.
+    pub fn label_parts(&self) -> (String, String) {
+        let prefix = format!("#{} ", self.track);
+        let name = match (&self.name, &self.guess) {
+            (Some(n), _) => n.clone(),
+            (None, Some((g, v))) => format!("{g}? x{v}"),
+            (None, None) if self.state == PState::Poor && !self.reason.is_empty() => self.reason.clone(),
+            (None, None) => "reading".to_string(),
+        };
+        (prefix, name)
+    }
+
+    /// `#1 Counterspell (mh3 #71)`, `#2 Opt? x1` (a guess and its votes), `#3 blurry`, `#4 reading`.
     pub fn label(&self) -> String {
-        let mut s = format!("#{} ", self.track);
-        match (&self.name, &self.guess) {
-            (Some(n), _) => s.push_str(n),
-            (None, Some((g, v))) => s.push_str(&format!("{g}? x{v}")),
-            (None, None) if self.state == PState::Poor && !self.reason.is_empty() => s.push_str(&self.reason),
-            (None, None) => s.push_str("reading"),
-        }
-        s
+        let (p, n) = self.label_parts();
+        format!("{p}{n}{}", if self.name.is_some() || self.guess.is_some() { self.set_tag.as_str() } else { "" })
     }
 }
 
@@ -89,6 +98,10 @@ pub struct Overlay {
     pub focus: Option<String>,
     /// `--include-price-preview`: "Fog: $0.25" for the card in view.
     pub price: Option<String>,
+    /// Set tag after the leading guess (same forms as `CardMark::set_tag`).
+    pub guess_set: String,
+    /// Set tag after `last_printed`.
+    pub printed_set: String,
     /// `--max-card-count K>=2`: every card in view (then `quad` is unused).
     pub cards: Vec<CardMark>,
     /// "Unique: N" in the top-right corner: distinct cards printed this run. None = hidden
@@ -100,7 +113,7 @@ pub struct Overlay {
 
 impl Default for Overlay {
     fn default() -> Self {
-        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, price: None, cards: Vec::new(), unique_count: None, updated: Instant::now() }
+        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, price: None, guess_set: String::new(), printed_set: String::new(), cards: Vec::new(), unique_count: None, updated: Instant::now() }
     }
 }
 
@@ -196,6 +209,44 @@ fn fit(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// The set tag shown after a card name on the preview, in the same forms as the text output
+/// (`SetInfo::suffix`): " (mh3 #71)" when the printing is known exactly, " (mh3 #71?)" when the
+/// best printing is a guess (ambiguous: other printings share the art; unknown: the index does not
+/// list every printing). `None` (picture matching found no printing) gives " (?)".
+pub fn set_tag(set: Option<&crate::art::SetInfo>) -> String {
+    match set {
+        Some(s) if s.set_confidence == "exact" => format!(" ({} #{})", s.set, s.collector_number),
+        Some(s) => format!(" ({} #{}?)", s.set, s.collector_number),
+        None => " (?)".to_string(),
+    }
+}
+
+/// Cut `name` with "..." so that `prefix + name + suffix` is at most `max_chars` characters of the
+/// 8 px overlay font. The suffix (a set tag, a price) is kept whole; only when `prefix + suffix`
+/// alone does not fit is the suffix cut too (with "..." as well). The font is 8x8 ASCII, so the
+/// ellipsis is three dots.
+pub fn fit_name(prefix: &str, name: &str, suffix: &str, max_chars: usize) -> String {
+    let n = |s: &str| s.chars().count();
+    if n(prefix) + n(name) + n(suffix) <= max_chars {
+        return format!("{prefix}{name}{suffix}");
+    }
+    let fixed = n(prefix) + n(suffix);
+    if fixed + 3 <= max_chars {
+        let keep = max_chars - fixed - 3;
+        let cut: String = name.chars().take(keep).collect();
+        return format!("{prefix}{}...{suffix}", cut.trim_end());
+    }
+    // Not even an empty name with "..." fits: keep the prefix, cut the rest from the end.
+    let mut t = format!("{prefix}...{suffix}");
+    if n(&t) > max_chars {
+        if max_chars <= 3 {
+            return ".".repeat(max_chars);
+        }
+        t = t.chars().take(max_chars - 3).collect::<String>() + "...";
+    }
+    t
+}
+
 /// Draw the overlay. `scale` converts capture-frame coordinates to this image.
 pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     let col = ov.state.color();
@@ -228,13 +279,17 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     }
     let mut lines: Vec<(String, Rgb<u8>)> = vec![(fit(&head, max_chars), col)];
     if let Some((name, votes)) = &ov.guess {
-        lines.push((fit(&format!("guess: {name} x{votes}"), max_chars), Rgb([255, 255, 255])));
+        lines.push((fit_name("guess: ", name, &format!("{} x{votes}", ov.guess_set), max_chars), Rgb([255, 255, 255])));
     }
     if let Some(name) = &ov.last_printed {
-        lines.push((fit(&format!("printed: {name}"), max_chars), Rgb([120, 255, 160])));
+        lines.push((fit_name("printed: ", name, &ov.printed_set, max_chars), Rgb([120, 255, 160])));
     }
     if let Some(p) = &ov.price {
-        lines.push((fit(&format!("price: {p}"), max_chars), Rgb([255, 215, 120])));
+        // "Name: $0.25": the price stays whole, a long name is cut.
+        match p.split_once(": ") {
+            Some((name, price)) => lines.push((fit_name("price: ", name, &format!(": {price}"), max_chars), Rgb([255, 215, 120]))),
+            None => lines.push((fit(&format!("price: {p}"), max_chars), Rgb([255, 215, 120]))),
+        }
     }
     if let Some(f) = &ov.focus {
         lines.push((fit(f, max_chars), Rgb([140, 200, 255])));
@@ -242,21 +297,70 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     draw_status_panel(img, &lines, ts);
     // Labels above the cards (name, then the price on its own line), in smaller letters when the
     // name is wider than the card.
-    for c in &ov.cards {
-        let pts: Vec<(f32, f32)> = c.quad.iter().map(|&p| sc(p)).collect();
-        let (x0, y0) = pts.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
-        let x1 = pts.iter().fold(f32::MIN, |a, p| a.max(p.0));
+    // Geometry of every card label first, so a label can stop before the next label to its right.
+    let geo: Vec<(f32, f32, f32)> = ov
+        .cards
+        .iter()
+        .map(|c| {
+            let pts: Vec<(f32, f32)> = c.quad.iter().map(|&p| sc(p)).collect();
+            let x0 = pts.iter().fold(f32::MAX, |a, p| a.min(p.0));
+            let x1 = pts.iter().fold(f32::MIN, |a, p| a.max(p.0));
+            let y0 = pts.iter().fold(f32::MAX, |a, p| a.min(p.1));
+            (x0, x1, y0)
+        })
+        .collect();
+    for (ci, c) in ov.cards.iter().enumerate() {
+        let (x0, x1, y0) = geo[ci];
         let label = c.label();
         let width = (x1 - x0).max(1.0);
-        let cs = if ts > 1 && text_width(&label, ts) as f32 > width { ts - 1 } else { ts };
-        let chars = ((width / (8 * cs) as f32) as usize).max(12);
+        // Smaller letters when the label is wider than its card (as before), but not when that
+        // would be needed only because of a neighbour: see the room below.
+        let mut cs = if ts > 1 && text_width(&label, ts) as f32 > width { ts - 1 } else { ts };
+        // Room from the label's anchor (the card's left edge) to the right edge of the frame,
+        // less the shaded box's padding (2 letters' worth).
+        let x = (x0 as i32).max(0);
+        // ...and before the anchor of the nearest other label to the right whose rows overlap
+        // this label's rows (cards side by side), so labels do not run into each other.
+        let mut right = img.width() as f32;
+        let rows_n = 1 + c.price.is_some() as i32;
+        let lh0 = 10.0 * cs as f32;
+        let (top0, bot0) = (y0 - lh0 * rows_n as f32 - 2.0, y0);
+        for (oi, &(ox0, _, oy0)) in geo.iter().enumerate() {
+            if oi == ci || ox0 <= x0 {
+                continue;
+            }
+            let (otop, obot) = (oy0 - lh0 * 2.0 - 2.0, oy0);
+            if otop < bot0 && top0 < obot {
+                right = right.min(ox0);
+            }
+        }
+        let room = (right as i32 - x - 4 * cs as i32).max(0) as u32;
+        let mut chars = (room / (8 * cs)) as usize;
+        let (prefix, name) = c.label_parts();
+        // If the whole label does not fit in the room at this size, try smaller letters before
+        // cutting the name.
+        while cs > 1 && prefix.chars().count() + name.chars().count() + c.set_tag.chars().count() > chars {
+            cs -= 1;
+            let mut right = img.width() as f32;
+            let lh0 = 10.0 * cs as f32;
+            let (top0, bot0) = (y0 - lh0 * rows_n as f32 - 2.0, y0);
+            for (oi, &(ox0, _, oy0)) in geo.iter().enumerate() {
+                if oi == ci || ox0 <= x0 {
+                    continue;
+                }
+                let (otop, obot) = (oy0 - lh0 * 2.0 - 2.0, oy0);
+                if otop < bot0 && top0 < obot {
+                    right = right.min(ox0);
+                }
+            }
+            chars = ((right as i32 - x - 4 * cs as i32).max(0) as u32 / (8 * cs)) as usize;
+        }
         let fg = if c.name.is_some() { Rgb([120, 255, 160]) } else { Rgb([255, 255, 255]) };
-        let mut rows = vec![(fit(&label, chars), fg)];
+        let mut rows = vec![(fit_name(&prefix, &name, &c.set_tag, chars), fg)];
         if let Some(p) = &c.price {
-            rows.push((fit(p, chars), Rgb([255, 215, 120])));
+            rows.push((fit_name("", "", p, chars), Rgb([255, 215, 120])));
         }
         let lh = 10 * cs as i32;
-        let x = (x0 as i32).max(0);
         let top = (y0 as i32 - lh * rows.len() as i32 - 2).max(0);
         for (i, (s, col)) in rows.iter().enumerate() {
             let y = top + lh * i as i32;
@@ -373,11 +477,103 @@ mod tests {
         assert!(img.pixels().filter(|p| **p == Rgb([140, 200, 255])).count() > 40);
     }
 
+    fn si(set: &str, num: &str, conf: &'static str) -> crate::art::SetInfo {
+        crate::art::SetInfo { set: set.into(), collector_number: num.into(), set_exact: conf == "exact", set_confidence: conf, set_candidates: vec![] }
+    }
+
+    /// Before/after pictures of the overlay for the set label and truncation, in
+    /// scratch/set-label/ (MTGCAT_LABEL_PNG=before|after; skipped otherwise). "before" draws the
+    /// old labels: no set tag, and the old end-truncation with "~".
+    #[test]
+    fn label_pngs() {
+        let Ok(tag) = std::env::var("MTGCAT_LABEL_PNG") else { return };
+        let root = env!("CARGO_MANIFEST_DIR");
+        let dir = format!("{root}/scratch/set-label");
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = tag == "before";
+        let load = |f: &str| {
+            let img = image::open(format!("{root}/samples/multi/{f}")).unwrap().to_rgb8();
+            image::imageops::resize(&img, 960, 540, image::imageops::FilterType::Triangle)
+        };
+        let k = 0.5;
+        let q = |x0: f32, y0: f32, x1: f32, y1: f32| -> Quad { [(x0 * k, y0 * k), (x1 * k, y0 * k), (x1 * k, y1 * k), (x0 * k, y1 * k)] };
+        // single card: status panel
+        let mut img = load("side2.jpg");
+        let ov = Overlay {
+            quad: Some(q(425.0, 213.0, 933.0, 912.0)),
+            state: PState::Confident,
+            guess: Some(("Asmoranomardicadaistinaculdacar".into(), 2)),
+            last_printed: Some("Asmoranomardicadaistinaculdacar".into()),
+            price: Some("Asmoranomardicadaistinaculdacar: $12.34 (foil $20.00)".into()),
+            guess_set: if before { String::new() } else { " (mh3 #71?)".into() },
+            printed_set: if before { String::new() } else { " (mh3 #71)".into() },
+            ..Default::default()
+        };
+        draw_overlay(&mut img, &ov, 1.0);
+        img.save(format!("{dir}/{tag}-single.png")).unwrap();
+        // several cards
+        let mut img = load("scatter4.jpg");
+        let mk = |track, quad, name: &str, set: &str, price: Option<&str>| CardMark {
+            track, quad, state: PState::Confident, rot180: false, name: Some(name.into()), guess: None,
+            price: price.map(String::from), set_tag: if before { String::new() } else { set.into() }, reason: String::new(),
+        };
+        let ov = Overlay {
+            cards: vec![
+                mk(1, q(73.0, 217.0, 455.0, 684.0), "Path to Exile", " (con #12)", None),
+                mk(2, q(567.0, 231.0, 902.0, 700.0), "Lightning Bolt", " (msc #806?)", Some("$0.25")),
+                mk(3, q(1000.0, 231.0, 1400.0, 700.0), "Asmoranomardicadaistinaculdacar", " (mh3 #71)", Some("$3.50")),
+                mk(4, q(1450.0, 231.0, 1900.0, 700.0), "Thoughtseize", " (?)", None),
+            ],
+            last_printed: Some("Thoughtseize".into()),
+            printed_set: if before { String::new() } else { " (?)".into() },
+            ..Default::default()
+        };
+        draw_overlay(&mut img, &ov, 1.0);
+        img.save(format!("{dir}/{tag}-multi.png")).unwrap();
+    }
+
+    #[test]
+    fn set_tags_known_ambiguous_and_none() {
+        assert_eq!(set_tag(Some(&si("mh3", "71", "exact"))), " (mh3 #71)");
+        assert_eq!(set_tag(Some(&si("mh3", "71", "ambiguous"))), " (mh3 #71?)");
+        assert_eq!(set_tag(Some(&si("mh3", "71", "unknown"))), " (mh3 #71?)");
+        assert_eq!(set_tag(None), " (?)");
+        let c = CardMark { track: 2, quad: quad(), state: PState::Confident, rot180: false, name: Some("Strix Serenade".into()), guess: None, price: None, set_tag: " (mh3 #71)".into(), reason: String::new() };
+        assert_eq!(c.label(), "#2 Strix Serenade (mh3 #71)");
+    }
+
+    #[test]
+    fn long_name_is_cut_but_set_and_price_stay() {
+        // default preview width 960: letters are 8 * (960 / 480) = 16 px, so 60 characters fit
+        let ts = (960 / 480u32).max(1);
+        let chars = (960 / (8 * ts)) as usize;
+        assert_eq!(chars, 60);
+        let long = "Asmoranomardicadaistinaculdacar";
+        let set = " (mh3 #71?)";
+        // fits without truncation
+        let s = fit_name("printed: ", "Strix Serenade", " (mh3 #71)", chars);
+        assert_eq!(s, "printed: Strix Serenade (mh3 #71)");
+        // name + set too long for a narrow room: name cut, set kept
+        let s = fit_name("#1 ", long, set, 30);
+        assert!(s.starts_with("#1 Asmo"), "{s}");
+        assert!(s.ends_with("... (mh3 #71?)"), "{s}");
+        assert!(s.chars().count() <= 30, "{s}");
+        let s = fit_name("#3 ", "Okiri, Otiba, Otelino, Okaya, Okinec, Zareth, Cathar's Voice", " (mh3 #71)", 40);
+        assert!(s.ends_with("... (mh3 #71)"), "{s}");
+        assert!(s.chars().count() <= 40, "{s}");
+        // price line: price kept
+        let s = fit_name("price: ", long, ": $12.34 (foil $20.00)", 40);
+        assert!(s.ends_with(": $12.34 (foil $20.00)"), "{s}");
+        // not even an empty name fits: the suffix is cut too
+        let s = fit_name("#1 ", long, " (mh3 #71?)", 8);
+        assert!(s.chars().count() <= 8, "{s}");
+    }
+
     #[test]
     fn several_cards_get_outlines_labels_and_prices() {
         let mut img = RgbImage::from_pixel(800, 450, Rgb([0, 0, 0]));
-        let a = CardMark { track: 1, quad: [(50.0, 80.0), (250.0, 80.0), (250.0, 360.0), (50.0, 360.0)], state: PState::Confident, rot180: false, name: Some("Fog".into()), guess: None, price: Some("$0.25".into()), reason: String::new() };
-        let b = CardMark { track: 2, quad: [(400.0, 80.0), (600.0, 80.0), (600.0, 360.0), (400.0, 360.0)], state: PState::Reading, rot180: false, name: None, guess: Some(("Opt".into(), 1)), price: None, reason: String::new() };
+        let a = CardMark { track: 1, quad: [(50.0, 80.0), (250.0, 80.0), (250.0, 360.0), (50.0, 360.0)], state: PState::Confident, rot180: false, name: Some("Fog".into()), guess: None, price: Some("$0.25".into()), set_tag: String::new(), reason: String::new() };
+        let b = CardMark { track: 2, quad: [(400.0, 80.0), (600.0, 80.0), (600.0, 360.0), (400.0, 360.0)], state: PState::Reading, rot180: false, name: None, guess: Some(("Opt".into(), 1)), price: None, set_tag: String::new(), reason: String::new() };
         assert_eq!(a.label(), "#1 Fog");
         assert_eq!(b.label(), "#2 Opt? x1");
         let ov = Overlay { cards: vec![a, b], ..Default::default() };
@@ -430,7 +626,7 @@ mod tests {
         assert!(lit(&img, h / 2..h, searching) > 30, "SEARCHING bottom-left");
         assert!(lit(&img, h / 2..h, Rgb([140, 200, 255])) > 40, "focus line bottom-left");
         // a card low in the frame: its label (drawn after the panel) stays readable over it
-        let card = CardMark { track: 3, quad: [(10.0, 520.0), (300.0, 520.0), (300.0, 900.0), (10.0, 900.0)], state: PState::Confident, rot180: false, name: Some("Fog".into()), guess: None, price: None, reason: String::new() };
+        let card = CardMark { track: 3, quad: [(10.0, 520.0), (300.0, 520.0), (300.0, 900.0), (10.0, 900.0)], state: PState::Confident, rot180: false, name: Some("Fog".into()), guess: None, price: None, set_tag: String::new(), reason: String::new() };
         let mut img = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
         draw_overlay(&mut img, &Overlay { cards: vec![card], ..Default::default() }, 1.0);
         let green = (10..300).flat_map(|x| (495..520).map(move |y| (x, y))).filter(|&(x, y)| *img.get_pixel(x, y) == Rgb([120, 255, 160])).count();
@@ -446,7 +642,7 @@ mod tests {
         let mut img = std::env::var("MTGCAT_OVERLAY_FRAME").ok().and_then(|f| image::open(f).ok()).map(|i| i.to_rgb8()).unwrap_or_else(|| RgbImage::from_pixel(1920, 1080, Rgb([40, 40, 44])));
         let s = img.width() as f32 / 1920.0;
         let q = |x0: f32, y0: f32, x1: f32, y1: f32| [(x0 * s, y0 * s), (x1 * s, y0 * s), (x1 * s, y1 * s), (x0 * s, y1 * s)];
-        let mark = |track, quad, state, name: Option<&str>, guess: Option<(&str, u32)>, price: Option<&str>| CardMark { track, quad, state, rot180: false, name: name.map(String::from), guess: guess.map(|(n, v)| (n.to_string(), v)), price: price.map(String::from), reason: String::new() };
+        let mark = |track, quad, state, name: Option<&str>, guess: Option<(&str, u32)>, price: Option<&str>| CardMark { track, quad, state, rot180: false, name: name.map(String::from), guess: guess.map(|(n, v)| (n.to_string(), v)), price: price.map(String::from), set_tag: String::new(), reason: String::new() };
         let ov = Overlay {
             state: PState::Reading,
             cards: vec![
