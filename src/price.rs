@@ -61,6 +61,40 @@ pub enum Lookup {
     Print(String),
     /// Every printing of a card by exact name.
     Name(String),
+    /// The printings of a card in one matched set: one printing is chosen (see [`choose_in_set`]).
+    Set { name: String, set: String, collector_number: Option<String> },
+}
+
+/// The one printing to price for a matched set, out of all printings of the card.
+/// The exact collector number when known and in that set; otherwise the set's regular printing:
+/// the lowest plain collector number with a non-foil USD price, else the lowest with any USD price
+/// (foil or etched, for foil-only printings), else the lowest plain collector number.
+pub fn choose_in_set<'a>(prints: &'a [PrintPrice], set: &str, collector_number: Option<&str>) -> Option<&'a PrintPrice> {
+    let inset: Vec<&PrintPrice> = prints.iter().filter(|p| p.set.eq_ignore_ascii_case(set)).collect();
+    if let Some(cn) = collector_number.filter(|c| !c.is_empty()) {
+        if let Some(p) = inset.iter().find(|p| p.collector_number.eq_ignore_ascii_case(cn)) {
+            return Some(p);
+        }
+    }
+    let num = |p: &PrintPrice| p.collector_number.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u64>().unwrap_or(u64::MAX);
+    let plain = |p: &&PrintPrice| p.collector_number.chars().all(|c| c.is_ascii_digit());
+    let key = |p: &&PrintPrice| (!plain(p), num(p), p.collector_number.clone());
+    let mut order = inset.clone();
+    order.sort_by_key(key);
+    order
+        .iter()
+        .find(|p| p.usd.is_some())
+        .or_else(|| order.iter().find(|p| p.usd_foil.is_some() || p.usd_etched.is_some()))
+        .or_else(|| order.first())
+        .copied()
+}
+
+/// Narrow a lookup's printings to the answer: a set lookup keeps only its chosen printing.
+pub fn narrow(l: &Lookup, prints: Vec<PrintPrice>) -> Vec<PrintPrice> {
+    match l {
+        Lookup::Set { set, collector_number, .. } => choose_in_set(&prints, set, collector_number.as_deref()).cloned().into_iter().collect(),
+        _ => prints,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -368,6 +402,8 @@ pub fn cache_name(l: &Lookup) -> String {
             s.truncate(40);
             format!("name-{}-{:016x}.json", s.trim_end_matches('-'), fnv(n))
         }
+        // A set lookup reads the card's cached list of printings and narrows it afterwards.
+        Lookup::Set { name, .. } => cache_name(&Lookup::Name(name.clone())),
     }
 }
 
@@ -512,6 +548,7 @@ impl PriceClient {
                 let hit = match l {
                     Lookup::Print(id) => s.print(id),
                     Lookup::Name(name) => s.by_name(name),
+                    Lookup::Set { name, .. } => s.by_name(name),
                 };
                 if let Some(prints) = hit {
                     return Ok((prints, Origin::Snapshot { date: s.date.clone() }));
@@ -525,6 +562,10 @@ impl PriceClient {
             }
         }
         self.lookup_api(l).map(|p| (p, Origin::Api))
+    }
+
+    fn lookup_with_origin_narrowed(&self, l: &Lookup) -> std::result::Result<(Vec<PrintPrice>, Origin), PriceError> {
+        self.lookup_with_origin(l).map(|(p, o)| (narrow(l, p), o))
     }
 
     /// The printings (one for `Lookup::Print`) with their prices, from the snapshot or the API.
@@ -541,7 +582,7 @@ impl PriceClient {
                 let v = self.get(&format!("{}/cards/{}", self.base, crate::link::pct(id)))?;
                 vec![parse_card(&v).ok_or_else(|| PriceError::Other("Scryfall card without an id".into()))?]
             }
-            Lookup::Name(name) => {
+            Lookup::Name(name) | Lookup::Set { name, .. } => {
                 let mut url = format!("{}/cards/search?q={}&unique=prints&order=released", self.base, crate::link::pct(&exact_name_query(name)));
                 let mut all = Vec::new();
                 for _ in 0..MAX_PAGES {
@@ -604,10 +645,10 @@ impl PriceService {
                     silent = true;
                     Err("offline".to_string())
                 } else {
-                    match client.lookup_with_origin(&job.lookup) {
+                    match client.lookup_with_origin_narrowed(&job.lookup) {
                         Ok((prints, origin)) => {
                             offline_since = None;
-                            let scope = if matches!(job.lookup, Lookup::Print(_)) { Scope::Print } else { Scope::AllPrints };
+                            let scope = if matches!(job.lookup, Lookup::Name(_)) { Scope::AllPrints } else { Scope::Print };
                             Ok(Report { scope, prints, origin: Some(origin) })
                         }
                         Err(e) => {
@@ -1065,5 +1106,74 @@ mod tests {
         // auto with no snapshot: API
         let c = PriceClient::with_base(&s.base, None, Duration::from_millis(1)).with_source(PriceSource::Auto, Some(empty.path().to_path_buf()));
         assert_eq!(c.lookup_with_origin(&online).unwrap().1, Origin::Api);
+    }
+
+    fn pr(id: &str, set: &str, cn: &str, usd: Option<f64>, foil: Option<f64>) -> PrintPrice {
+        PrintPrice { id: id.into(), set: set.into(), collector_number: cn.into(), usd, usd_foil: foil, ..Default::default() }
+    }
+
+    /// Lightning Bolt across sets, with two printings in m11 and a foil-only printing in sld.
+    fn bolt() -> Vec<PrintPrice> {
+        vec![
+            pr("lea", "lea", "161", Some(698.23), None),
+            pr("m11-a", "m11", "149", Some(1.50), Some(4.0)),
+            pr("m11-b", "m11", "149s", None, Some(9.0)),
+            pr("m11-c", "m11", "150", Some(2.25), None),
+            pr("2x2", "2x2", "117", Some(0.62), None),
+            pr("sld", "sld", "901", None, Some(13.94)),
+        ]
+    }
+
+    fn set_report(prints: Vec<PrintPrice>, set: &str, cn: Option<&str>) -> Report {
+        let l = Lookup::Set { name: "Lightning Bolt".into(), set: set.into(), collector_number: cn.map(str::to_string) };
+        Report { origin: None, scope: Scope::Print, prints: narrow(&l, prints) }
+    }
+
+    #[test]
+    fn matched_set_with_collector_number_prices_that_exact_printing() {
+        let r = set_report(bolt(), "m11", Some("150"));
+        assert_eq!(r.prints.len(), 1);
+        assert_eq!(r.prints[0].id, "m11-c");
+        assert_eq!(r.text(), "$2.25");
+        assert_eq!(r.short_usd(), "$2.25");
+        assert_eq!(r.fields()["scope"], "print");
+        // Before: the spread over every printing was a range.
+        let all = Report { origin: None, scope: Scope::AllPrints, prints: bolt() };
+        assert!(all.text().contains('\u{2013}'), "{}", all.text());
+    }
+
+    #[test]
+    fn matched_set_without_collector_number_prices_the_sets_regular_printing() {
+        let r = set_report(bolt(), "M11", None);
+        assert_eq!(r.prints[0].id, "m11-a", "lowest plain collector number with a non-foil price");
+        assert_eq!(r.short_usd(), "$1.50");
+        assert!(!r.text().contains('\u{2013}'));
+        // The collector number is not in that set: fall back to the set's regular printing, not a range.
+        let r = set_report(bolt(), "m11", Some("999"));
+        assert_eq!(r.prints[0].id, "m11-a");
+    }
+
+    #[test]
+    fn matched_set_foil_only_or_missing() {
+        let r = set_report(bolt(), "sld", None);
+        assert_eq!(r.prints[0].id, "sld");
+        assert_eq!(r.short_usd(), "foil $13.94");
+        assert_eq!(r.text(), "no USD price (foil $13.94)");
+        // Exact collector number that is foil-only keeps that printing.
+        let r = set_report(bolt(), "m11", Some("149s"));
+        assert_eq!(r.short_usd(), "foil $9.00");
+        // Set not among the printings: no price, never a cross-set range.
+        let r = set_report(bolt(), "xyz", None);
+        assert!(r.prints.is_empty());
+        assert_eq!(r.text(), "no price found");
+        assert_eq!(r.short_usd(), "no price");
+    }
+
+    #[test]
+    fn set_lookup_shares_the_name_cache_entry() {
+        let n = Lookup::Name("Lightning Bolt".into());
+        let s = Lookup::Set { name: "Lightning Bolt".into(), set: "m11".into(), collector_number: None };
+        assert_eq!(cache_name(&n), cache_name(&s));
+        assert_eq!(narrow(&n, bolt()).len(), 6, "a name lookup is not narrowed");
     }
 }

@@ -805,16 +805,35 @@ impl PriceCtx {
     }
 }
 
-/// What to look up for a printed card: the printing when a picture match named it exactly and
-/// `--set` is on, else every printing (the spread).
-pub(crate) fn price_lookup(a: &RunArgs, id: &CardIdentity, att: &Attempt) -> price::Lookup {
-    let print = att
-        .art
-        .as_ref()
-        .filter(|h| h.id.name == id.name && a.set)
-        .filter(|h| h.set.as_ref().is_some_and(|s| s.set_confidence == "exact"))
-        .map(|h| h.print.id.as_str());
-    price::lookup_for(&id.name, print)
+/// What to look up for a printed card: the matched printing when a picture match named the card
+/// and its set is known exactly (whether or not `--set` prints it), else every printing (the spread).
+/// An ambiguous set whose candidates are all in one set also counts as that set matched: the price
+/// is then the matched printing's, or the set's choice when the matched printing is not a candidate.
+pub(crate) fn price_lookup(_a: &RunArgs, id: &CardIdentity, att: &Attempt) -> price::Lookup {
+    let Some(h) = att.art.as_ref().filter(|h| h.id.name == id.name) else {
+        return price::lookup_for(&id.name, None);
+    };
+    let Some(si) = h.set.as_ref().filter(|s| !s.set.is_empty()) else {
+        return price::lookup_for(&id.name, None);
+    };
+    match si.set_confidence {
+        "exact" if !h.print.id.is_empty() => price::Lookup::Print(h.print.id.clone()),
+        "ambiguous" if one_set(&si.set_candidates) => {
+            let me = format!("{} #{}", h.print.set, h.print.collector_number);
+            if !h.print.id.is_empty() && (si.set_candidates.is_empty() || si.set_candidates.contains(&me)) {
+                price::Lookup::Print(h.print.id.clone())
+            } else {
+                price::Lookup::Set { name: id.name.clone(), set: si.set.clone(), collector_number: Some(si.collector_number.clone()).filter(|c| !c.is_empty()) }
+            }
+        }
+        _ => price::lookup_for(&id.name, None),
+    }
+}
+
+/// True when every candidate label ("mh3 #71") names the same set.
+fn one_set(cands: &[String]) -> bool {
+    let set_of = |c: &String| c.split(" #").next().unwrap_or("").to_ascii_lowercase();
+    cands.first().is_some_and(|first| cands.iter().all(|c| set_of(c) == set_of(first)))
 }
 
 /// Save the scan image of a printed card (or correction) and put its path in the record's `image`.
@@ -1436,7 +1455,7 @@ mod tests {
         use crate::price::Lookup;
         let mut a = <crate::cli::Cli as clap::Parser>::parse_from(["mtgcat"]).run;
         let (id, att) = att_with_print("exact");
-        assert_eq!(price_lookup(&a, &id, &att), Lookup::Name("Strix Serenade".into()), "no --set: spread");
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Print("pid".into()), "set matched exactly: that printing, also without --set");
         a.set = true;
         assert_eq!(price_lookup(&a, &id, &att), Lookup::Print("pid".into()));
         let (id, att) = att_with_print("ambiguous");
@@ -1446,6 +1465,28 @@ mod tests {
         let (mut id, att) = att_with_print("exact");
         id.name = "Other".into();
         assert_eq!(price_lookup(&a, &id, &att), Lookup::Name("Other".into()), "picture named another card");
+    }
+
+    #[test]
+    fn price_for_an_ambiguous_set_only_when_all_candidates_share_one_set() {
+        use crate::price::Lookup;
+        let a = <crate::cli::Cli as clap::Parser>::parse_from(["mtgcat"]).run;
+        let with = |cands: &[&str]| {
+            let (id, mut att) = att_with_print("ambiguous");
+            let si = att.art.as_mut().unwrap().set.as_mut().unwrap();
+            si.set_candidates = cands.iter().map(|c| c.to_string()).collect();
+            (id, att)
+        };
+        // Same set, two collector numbers: the set is matched; the matched printing (mh3 #71) prices it.
+        let (id, att) = with(&["mh3 #71", "mh3 #300"]);
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Print("pid".into()));
+        // Same set, but the matched printing is not one of the candidates: choose within the set.
+        let (id, att) = with(&["mh3 #300", "mh3 #301"]);
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Set { name: "Strix Serenade".into(), set: "mh3".into(), collector_number: Some("71".into()) });
+        // Candidates in different sets: the set is not matched, so the spread stays.
+        let (id, att) = with(&["mh3 #71", "sld #5"]);
+        assert_eq!(price_lookup(&a, &id, &att), Lookup::Name("Strix Serenade".into()));
+        assert!(!one_set(&[]));
     }
 
     #[test]
