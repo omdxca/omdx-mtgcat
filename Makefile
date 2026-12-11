@@ -85,17 +85,19 @@ check-cargo:
 	@test -f Cargo.toml || { echo "error: no Cargo.toml here yet (this repo is still at the plan stage)"; exit 1; }
 	@command -v $(CARGO) >/dev/null || { echo "error: $(CARGO) not found (rustup toolchain expected in ~/.cargo/bin)"; exit 1; }
 
-build: check-cargo ## Debug build
+build: check-cargo ## Debug build of mtgcat (target/debug/mtgcat) and mtgcatweb (mtgcatweb/target/debug/mtgcatweb)
 	$(CARGO) build $(CARGOFLAGS)
+	$(CARGO) build --manifest-path mtgcatweb/Cargo.toml $(CARGOFLAGS)
 
-build-release: check-cargo ## Optimized build: target/release/mtgcat
+build-release: check-cargo ## Optimized build of mtgcat (target/release/mtgcat) and mtgcatweb (mtgcatweb/target/release/mtgcatweb)
 	$(CARGO) build --release $(CARGOFLAGS)
+	$(CARGO) build --release --manifest-path mtgcatweb/Cargo.toml $(CARGOFLAGS)
 
 test: check-cargo ## Run the test suite (no camera, no network needed)
 	$(CARGO) test $(CARGOFLAGS)
 
 install: deb ## Build the Debian package and install it (sudo apt install -y ./target/debian/...)
-	sudo apt install -y ./$(DEB_FILE)
+	sudo apt install -y --reinstall ./$(DEB_FILE)
 
 install-local: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local), no sudo
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(NAME)
@@ -104,6 +106,7 @@ install-local: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local
 	test ! -f docs/USAGE.md || install -Dm644 docs/USAGE.md $(DESTDIR)$(DOCDIR)/docs/USAGE.md
 	test ! -f LICENSE || install -Dm644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
 	test ! -f NOTICE || install -Dm644 NOTICE $(DESTDIR)$(DOCDIR)/NOTICE
+	install -Dm755 $(WEB_BIN) $(DESTDIR)$(BINDIR)/mtgcatweb
 
 # mtgcatweb: the phone web camera (own crate in mtgcatweb/, see mtgcatweb/README.md).
 WEB_BIN := mtgcatweb/target/release/mtgcatweb
@@ -120,6 +123,7 @@ install-web-local: web ## Install mtgcatweb to $(DESTDIR)$(PREFIX)/bin (default 
 
 uninstall: ## Remove what `make install-local` installed (cached card data in the user's data dir is kept)
 	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
+	rm -f $(DESTDIR)$(BINDIR)/mtgcatweb
 	rm -f $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	rm -f $(DESTDIR)$(DOCDIR)/README.md $(DESTDIR)$(DOCDIR)/docs/USAGE.md
 	-rmdir $(DESTDIR)$(DOCDIR)/docs 2>/dev/null
@@ -132,7 +136,9 @@ deb: deb-$(DEB_BACKEND) ## Debian package: target/debian/mtgcat_<version>-1_<arc
 
 # Preferred: cargo-deb. Assets, Depends ("$$auto, tesseract-ocr-eng"), man page and
 # version all come from Cargo.toml [package.metadata.deb].
-deb-cargo-deb: check-cargo
+# mtgcatweb is a separate crate, so build its release binary first; cargo-deb then
+# packs it from the assets list in Cargo.toml.
+deb-cargo-deb: check-cargo web
 	$(CARGO) deb $(CARGOFLAGS)
 
 # Fallback when cargo-deb is not installed: stage with `make install-local`, write
@@ -159,7 +165,7 @@ uninstall-deb: ## Remove the Debian package (sudo apt remove mtgcat)
 	sudo apt remove mtgcat
 
 clean: ## Remove build output (cargo clean); installed files and card data are untouched
-	@if test -f Cargo.toml && command -v $(CARGO) >/dev/null; then $(CARGO) clean; else rm -rf target; fi
+	@if test -f Cargo.toml && command -v $(CARGO) >/dev/null; then $(CARGO) clean; $(CARGO) clean --manifest-path mtgcatweb/Cargo.toml; else rm -rf target mtgcatweb/target; fi
 
 # ---------------------------------------------------------------------------------------------
 # deps: install build and runtime dependencies (opt-in; uses sudo apt-get).
