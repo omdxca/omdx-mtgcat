@@ -317,20 +317,25 @@ pub fn run_writer(
     hub.set_sink("stopped", None);
 }
 
-/// `ffmpeg -f mjpeg -i - ... -f v4l2 DEVICE`, scaled and padded to a fixed
-/// size so the device format never changes when the phone rotates.
+/// `ffmpeg -f rawvideo ... -f v4l2 DEVICE`. The input is always raw RGB24 at
+/// exactly `width`x`height`: mtgcatweb decodes, scales and pads every JPEG
+/// itself (see [`fit_rgb`]), so ffmpeg never sees a frame size change.
 pub struct FfmpegSink {
     child: Child,
     stdin: Option<ChildStdin>,
+    width: u32,
+    height: u32,
+    /// Last JPEG written (pointer and length) and its converted frame, so
+    /// repeated frames and the placeholder are not decoded again.
+    last_key: Option<(usize, usize)>,
+    rgb: Vec<u8>,
+    have_frame: bool,
+    decode_errors: u64,
 }
 
 /// The ffmpeg arguments (without the program name).
 pub fn ffmpeg_args(device: &Path, width: u32, height: u32) -> Vec<String> {
-    let vf = format!(
-        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuyv422",
-        w = width,
-        h = height
-    );
+    let size = format!("{width}x{height}");
     // -use_wallclock_as_timestamps: without it every frame from the pipe has
     // pts 0, and v4l2 readers (ffmpeg, mtgcat) stall after the first frame.
     [
@@ -341,18 +346,20 @@ pub fn ffmpeg_args(device: &Path, width: u32, height: u32) -> Vec<String> {
         "32768",
         "-analyzeduration",
         "0",
-        // Without real timestamps every frame from the pipe has pts 0 and
-        // v4l2 readers (ffmpeg, mtgcat) stall after the first frame.
         "-fflags",
         "nobuffer",
         "-use_wallclock_as_timestamps",
         "1",
         "-f",
-        "mjpeg",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        &size,
         "-i",
         "pipe:0",
-        "-vf",
-        &vf,
+        "-pix_fmt",
+        "yuyv422",
         "-f",
         "v4l2",
     ]
@@ -360,6 +367,33 @@ pub fn ffmpeg_args(device: &Path, width: u32, height: u32) -> Vec<String> {
     .map(|s| s.to_string())
     .chain(std::iter::once(device.display().to_string()))
     .collect()
+}
+
+/// Decode a JPEG and fit it into `width`x`height` RGB24, keeping the aspect
+/// ratio and padding with black (pillarbox for portrait, letterbox for wide).
+pub fn fit_rgb(jpeg: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let (sw, sh) = (img.width().max(1), img.height().max(1));
+    let scale = (width as f64 / sw as f64).min(height as f64 / sh as f64);
+    let dw = ((sw as f64 * scale).round() as u32).clamp(1, width);
+    let dh = ((sh as f64 * scale).round() as u32).clamp(1, height);
+    let fitted = if (dw, dh) == (sw, sh) {
+        img
+    } else {
+        image::imageops::resize(&img, dw, dh, image::imageops::FilterType::Triangle)
+    };
+    let mut out = vec![0u8; (width * height * 3) as usize];
+    let (ox, oy) = ((width - dw) / 2, (height - dh) / 2);
+    let stride = (width * 3) as usize;
+    let row = (dw * 3) as usize;
+    for y in 0..dh as usize {
+        let src = &fitted.as_raw()[y * row..(y + 1) * row];
+        let off = (oy as usize + y) * stride + ox as usize * 3;
+        out[off..off + row].copy_from_slice(src);
+    }
+    Ok(out)
 }
 
 impl FfmpegSink {
@@ -384,7 +418,16 @@ impl FfmpegSink {
                 io::Error::new(e.kind(), format!("cannot run {}: {e}", ffmpeg.display()))
             })?;
         let stdin = child.stdin.take();
-        Ok(FfmpegSink { child, stdin })
+        Ok(FfmpegSink {
+            child,
+            stdin,
+            width,
+            height,
+            last_key: None,
+            rgb: vec![0u8; (width * height * 3) as usize],
+            have_frame: false,
+            decode_errors: 0,
+        })
     }
 }
 
@@ -396,11 +439,32 @@ impl FrameSink for FfmpegSink {
                 format!("ffmpeg exited ({status})"),
             ));
         }
+        let key = (jpeg.as_ptr() as usize, jpeg.len());
+        if self.last_key != Some(key) || !self.have_frame {
+            match fit_rgb(jpeg, self.width, self.height) {
+                Ok(rgb) => {
+                    self.rgb = rgb;
+                    self.have_frame = true;
+                }
+                Err(e) => {
+                    // Keep the last good frame (black before any) instead of
+                    // restarting ffmpeg for one undecodable JPEG.
+                    self.decode_errors += 1;
+                    if self.decode_errors <= 3 || self.decode_errors % 100 == 0 {
+                        eprintln!(
+                            "mtgcatweb: cannot decode frame ({} so far): {e}",
+                            self.decode_errors
+                        );
+                    }
+                }
+            }
+            self.last_key = Some(key);
+        }
         let w = self
             .stdin
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "ffmpeg stdin closed"))?;
-        w.write_all(jpeg)?;
+        w.write_all(&self.rgb)?;
         w.flush()
     }
 }
@@ -594,9 +658,36 @@ mod tests {
     #[test]
     fn ffmpeg_args_fixed_size_yuyv() {
         let a = ffmpeg_args(Path::new("/dev/video10"), 1920, 1080).join(" ");
-        assert!(a.contains("-use_wallclock_as_timestamps 1 -f mjpeg -i pipe:0"));
-        assert!(a.contains("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080"));
-        assert!(a.ends_with("format=yuyv422 -f v4l2 /dev/video10"));
+        assert!(a.contains(
+            "-use_wallclock_as_timestamps 1 -f rawvideo -pix_fmt rgb24 -s 1920x1080 -i pipe:0"
+        ));
+        assert!(!a.contains("mjpeg"));
+        assert!(a.ends_with("-pix_fmt yuyv422 -f v4l2 /dev/video10"));
+    }
+
+    #[test]
+    fn fit_rgb_letterboxes_to_fixed_size() {
+        let (w, h) = (1920u32, 1080u32);
+        let px = |rgb: &[u8], x: u32, y: u32| {
+            let o = ((y * w + x) * 3) as usize;
+            [rgb[o], rgb[o + 1], rgb[o + 2]]
+        };
+        // Portrait: pillarboxed, black sides, colour in the centre.
+        let rgb = fit_rgb(&jpeg::solid(1080, 1920, [240, 200, 20]), w, h).unwrap();
+        assert_eq!(rgb.len(), (w * h * 3) as usize);
+        let c = px(&rgb, w / 2, h / 2);
+        assert!(c[0] > 220 && c[1] > 180 && c[2] < 45, "centre {c:?}");
+        assert_eq!(px(&rgb, 10, h / 2), [0, 0, 0]);
+        assert_eq!(px(&rgb, w - 10, h / 2), [0, 0, 0]);
+        // Landscape with the output aspect fills the whole frame.
+        let rgb = fit_rgb(&jpeg::solid(640, 360, [20, 200, 40]), w, h).unwrap();
+        let c = px(&rgb, 5, 5);
+        assert!(c[1] > 180 && c[0] < 45, "corner {c:?}");
+        // Wide input: letterboxed top and bottom.
+        let rgb = fit_rgb(&jpeg::solid(2000, 500, [200, 30, 30]), w, h).unwrap();
+        assert_eq!(px(&rgb, w / 2, 5), [0, 0, 0]);
+        assert!(px(&rgb, w / 2, h / 2)[0] > 180);
+        assert!(fit_rgb(b"not a jpeg", w, h).is_err());
     }
 
     #[test]
