@@ -353,29 +353,39 @@ async function poll() {
 
 let ovTimer = null;
 function ovBanner(t) { const b = $("ovbanner"); b.textContent = t; b.style.display = t ? "block" : "none"; }
-// The overlay image only covers the live camera once a snapshot has loaded; until
-// then (mtgcat not serving yet) the camera stays visible under a small banner.
-function overlayLoop() {
+// The overlay is mtgcat's live MJPEG stream (/preview/stream.mjpg). An open stream
+// keeps mtgcat's preview encoding frames; polling snapshots did not, so the
+// snapshot could stay on an old frame. The overlay only covers the live camera once
+// the stream has started; until then (mtgcat not serving yet) the camera stays
+// visible under a small banner.
+function overlayStart() {
   const img = $("overlay");
   if (!$("ov").checked) return;
-  const next = new Image();
-  next.onload = () => {
+  img.onload = () => {
     if (!$("ov").checked) return;
-    img.src = next.src; img.style.display = "block"; ovBanner("");
-    ovTimer = setTimeout(overlayLoop, 150);
+    img.style.display = "block"; ovBanner("");
   };
-  next.onerror = () => {
+  img.onerror = () => {
     if (!$("ov").checked) return;
+    img.onload = img.onerror = null;
+    img.removeAttribute("src");
     img.style.display = "none";
     ovBanner("mtgcat overlay not available yet: waiting for mtgcat --preview 127.0.0.1:8090");
-    ovTimer = setTimeout(overlayLoop, 2000);
+    clearTimeout(ovTimer);
+    ovTimer = setTimeout(overlayStart, 2000);
   };
-  next.src = "/preview/snapshot.jpg?t=" + Date.now();
+  img.src = "/preview/stream.mjpg?t=" + Date.now();
 }
 $("ov").onchange = () => {
   clearTimeout(ovTimer);
-  if ($("ov").checked) { ovBanner("loading mtgcat overlay..."); overlayLoop(); }
-  else { $("overlay").style.display = "none"; ovBanner(""); }
+  const img = $("overlay");
+  if ($("ov").checked) { ovBanner("loading mtgcat overlay..."); overlayStart(); }
+  else {
+    img.onload = img.onerror = null;
+    img.removeAttribute("src");
+    img.style.display = "none";
+    ovBanner("");
+  }
 };
 
 // Settings drawer (collapsed by default)

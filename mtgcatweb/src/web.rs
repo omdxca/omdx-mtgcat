@@ -93,6 +93,10 @@ pub fn https_router(state: AppState) -> Router {
             "/preview/stream",
             get(|s: State<AppState>| proxy(s, "/stream.mjpg", None)),
         )
+        .route(
+            "/preview/stream.mjpg",
+            get(|s: State<AppState>| proxy(s, "/stream.mjpg", None)),
+        )
         .with_state(state)
 }
 
