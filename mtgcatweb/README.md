@@ -66,3 +66,28 @@ When you're done, stop mtgcatweb and restart the DroidCam feed:
 
 TLS is rustls with aws-lc-rs, with no OpenSSL linking. The server offers
 HTTP/1.1 only, so WebSockets stay plain RFC 6455.
+
+## v0.0.2 additions
+
+- **Camera switcher:** after permission is granted, the Camera dropdown
+  lists the `videoinput` devices, and **Flip camera** cycles through them
+  (or toggles front/rear when the browser lists only one). Switching stops
+  the old track, opens the new camera at the chosen resolution, rebinds the
+  video and keeps the same WebSocket. Changing the resolution works the
+  same way. If a chosen camera won't open, the page falls back to the rear
+  camera.
+- **Flash:** after each camera start, the page checks
+  `track.getCapabilities().torch`. **Flash: Off / On** always starts Off and
+  calls `applyConstraints({advanced:[{torch}]})`. If the lens or browser
+  doesn't offer torch, the button stays disabled with "Flash unavailable on
+  this lens/browser". Chrome on iOS uses WebKit, which may not expose torch.
+- **GPS (opt-in):** tick **Collect GPS**. The page calls
+  `watchPosition` with high accuracy and shows lat, lon and ±accuracy. It
+  sends each fix as a JSON text frame over the WebSocket, or by
+  `POST /api/gps` when the socket isn't open. Unticking it calls
+  `clearWatch` and sends `{"clear":true}`.
+  - Server: `POST /api/gps` takes
+    `{"lat","lon","accuracy_m","altitude_m","heading","speed","ts_ms"}` or
+    `{"clear":true}`. `DELETE /api/gps` also clears. Invalid input gets 400.
+  - `GET /api/status` has `"gps"`, which is `null` or the latest fix plus
+    `received_at_s`. It holds only the latest fix, in memory.

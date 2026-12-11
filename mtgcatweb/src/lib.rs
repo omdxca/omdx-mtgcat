@@ -8,6 +8,7 @@
 
 pub mod cli;
 pub mod feed;
+pub mod gps;
 pub mod jpeg;
 pub mod tls;
 pub mod web;

@@ -3,7 +3,8 @@
 // See LICENSE and NOTICE for details.
 
 //! HTTP routes. HTTPS: the camera page, /ws (JPEG frames in), /api/status
-//! and /preview/* (a proxy of mtgcat's own preview server). Plain HTTP: only
+//! (with the latest GPS fix under "gps"), /api/gps (POST a fix, DELETE to
+//! clear) and /preview/* (a proxy of mtgcat's own preview server). Plain HTTP: only
 //! the CA certificate and the page that explains how to trust it.
 
 use std::sync::Arc;
@@ -14,10 +15,11 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::feed::Hub;
+use crate::gps::{GpsStore, GpsUpdate};
 
 pub const INDEX_HTML: &str = include_str!("../assets/index.html");
 pub const CA_HTML: &str = include_str!("../assets/ca.html");
@@ -33,6 +35,7 @@ pub struct AppState {
     pub preview: Option<String>,
     pub client: reqwest::Client,
     pub max_frame: usize,
+    pub gps: Arc<GpsStore>,
 }
 
 impl AppState {
@@ -56,6 +59,7 @@ impl AppState {
             preview,
             client,
             max_frame,
+            gps: Arc::new(GpsStore::new()),
         }
     }
 }
@@ -75,6 +79,7 @@ pub fn https_router(state: AppState) -> Router {
         )
         .route("/ws", get(ws_upgrade))
         .route("/api/status", get(status))
+        .route("/api/gps", post(gps_post).delete(gps_delete))
         .route("/ca.crt", get(ca_crt))
         .route(
             "/preview/snapshot.jpg",
@@ -125,7 +130,38 @@ async fn ca_crt(State(s): State<AppState>) -> Response {
 }
 
 async fn status(State(s): State<AppState>) -> Response {
-    no_store(Json(s.hub.status()).into_response())
+    let mut v = serde_json::to_value(s.hub.status()).expect("status serializes");
+    v["gps"] = serde_json::to_value(s.gps.latest()).expect("gps serializes");
+    no_store(Json(v).into_response())
+}
+
+fn gps_result(r: Result<GpsUpdate, crate::gps::GpsError>) -> Response {
+    match r {
+        Ok(GpsUpdate::Stored(f)) => {
+            no_store(Json(serde_json::json!({"ok": true, "gps": f})).into_response())
+        }
+        Ok(GpsUpdate::Cleared) => {
+            no_store(Json(serde_json::json!({"ok": true, "gps": null})).into_response())
+        }
+        Err(e) => no_store(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response(),
+        ),
+    }
+}
+
+/// `POST /api/gps` with a JSON fix, or `{"clear": true}`.
+async fn gps_post(State(s): State<AppState>, body: axum::body::Bytes) -> Response {
+    gps_result(s.gps.handle(&body))
+}
+
+/// `DELETE /api/gps`: forget the stored fix.
+async fn gps_delete(State(s): State<AppState>) -> Response {
+    s.gps.clear();
+    gps_result(Ok(GpsUpdate::Cleared))
 }
 
 async fn ws_upgrade(State(s): State<AppState>, ws: WebSocketUpgrade) -> Response {
@@ -136,13 +172,20 @@ async fn ws_upgrade(State(s): State<AppState>, ws: WebSocketUpgrade) -> Response
 }
 
 /// One phone connection: binary messages are JPEG frames; each gets a small
-/// JSON ack so the page can pace itself (at most a couple in flight).
+/// JSON ack so the page can pace itself (at most a couple in flight). Text
+/// messages are GPS JSON (`{"lat":..,"lon":..}` or `{"clear":true}`).
 async fn frames(mut sock: WebSocket, s: AppState) {
     s.hub.client_connected();
     while let Some(Ok(msg)) = sock.recv().await {
         let reply = match msg {
             Message::Binary(b) => match s.hub.push(b.to_vec()) {
                 Ok((seq, w, h)) => format!("{{\"ok\":{seq},\"w\":{w},\"h\":{h}}}"),
+                Err(e) => format!("{{\"error\":\"{e}\"}}"),
+            },
+            Message::Text(t) if t.trim_start().starts_with('{') => match s.gps.handle(t.as_bytes())
+            {
+                Ok(GpsUpdate::Stored(_)) => "{\"gps\":\"stored\"}".to_string(),
+                Ok(GpsUpdate::Cleared) => "{\"gps\":\"cleared\"}".to_string(),
                 Err(e) => format!("{{\"error\":\"{e}\"}}"),
             },
             Message::Close(_) => break,
@@ -315,5 +358,154 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(ct.as_deref(), Some("image/jpeg"));
         assert_eq!(body, vec![0xFF, 0xD8, 0xFF, 0xD9]);
+    }
+}
+#[cfg(test)]
+mod gps_tests {
+    use super::*;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn state() -> AppState {
+        AppState::new(
+            Arc::new(Hub::new()),
+            vec![0x30; 100],
+            "https://x/".into(),
+            None,
+            1 << 20,
+        )
+    }
+
+    async fn req(
+        app: &Router,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let st = r.status();
+        let b = r.into_body().collect().await.unwrap().to_bytes();
+        (
+            st,
+            serde_json::from_slice(&b).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn status_gps_null_until_posted() {
+        let app = https_router(state());
+        let (st, v) = req(&app, "GET", "/api/status", "").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v.get("gps").is_some() && v["gps"].is_null(), "{v}");
+        assert_eq!(v["frames_in"], 0);
+    }
+
+    #[tokio::test]
+    async fn post_gps_shows_in_status_and_clears() {
+        let app = https_router(state());
+        let (st, v) = req(&app, "POST", "/api/gps", r#"{"lat":44.6488,"lon":-63.5752,"accuracy_m":5,"altitude_m":null,"heading":null,"speed":0,"ts_ms":1797000000123}"#).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let (_, v) = req(&app, "GET", "/api/status", "").await;
+        let g = &v["gps"];
+        assert_eq!(g["lat"], 44.6488);
+        assert_eq!(g["lon"], -63.5752);
+        assert_eq!(g["accuracy_m"], 5.0);
+        assert!(g["altitude_m"].is_null() && g["heading"].is_null());
+        assert_eq!(g["speed"], 0.0);
+        assert_eq!(g["ts_ms"], 1797000000123.0);
+        assert!(g["received_at_s"].as_f64().unwrap() > 1.7e9);
+        // A newer fix replaces it.
+        req(&app, "POST", "/api/gps", r#"{"lat":1.5,"lon":2.5}"#).await;
+        assert_eq!(
+            req(&app, "GET", "/api/status", "").await.1["gps"]["lat"],
+            1.5
+        );
+        // Clear by POST {"clear":true}.
+        let (st, v) = req(&app, "POST", "/api/gps", r#"{"clear":true}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v["gps"].is_null());
+        assert!(req(&app, "GET", "/api/status", "").await.1["gps"].is_null());
+        // Clear by DELETE.
+        req(&app, "POST", "/api/gps", r#"{"lat":1,"lon":2}"#).await;
+        assert_eq!(req(&app, "DELETE", "/api/gps", "").await.0, StatusCode::OK);
+        assert!(req(&app, "GET", "/api/status", "").await.1["gps"].is_null());
+    }
+
+    #[tokio::test]
+    async fn bad_gps_is_400_and_keeps_previous() {
+        let app = https_router(state());
+        req(&app, "POST", "/api/gps", r#"{"lat":10,"lon":20}"#).await;
+        for bad in ["not json", r#"{"lat":95,"lon":0}"#, r#"{"lon":0}"#] {
+            let (st, v) = req(&app, "POST", "/api/gps", bad).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}: {v}");
+            assert!(v["error"].is_string());
+        }
+        assert_eq!(
+            req(&app, "GET", "/api/status", "").await.1["gps"]["lat"],
+            10.0
+        );
+    }
+
+    #[tokio::test]
+    async fn plain_http_has_no_gps_route() {
+        let app = http_router(state());
+        assert_eq!(
+            req(&app, "POST", "/api/gps", "{}").await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn gps_text_frame_over_websocket() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as TMsg;
+        let st = state();
+        let gps = st.gps.clone();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, https_router(st)).await.unwrap() });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        ws.send(TMsg::Text(
+            r#"{"lat":44.6,"lon":-63.5,"accuracy_m":12}"#.into(),
+        ))
+        .await
+        .unwrap();
+        let r = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(r.contains("stored"), "{r}");
+        assert_eq!(
+            gps.latest().map(|f| (f.lat, f.accuracy_m)),
+            Some((44.6, Some(12.0)))
+        );
+        ws.send(TMsg::Text(r#"{"lat":999,"lon":0}"#.into()))
+            .await
+            .unwrap();
+        let r = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(r.contains("out of range"), "{r}");
+        ws.send(TMsg::Text(r#"{"clear":true}"#.into()))
+            .await
+            .unwrap();
+        let r = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(r.contains("cleared"), "{r}");
+        assert!(gps.latest().is_none());
+        // Frames still work on the same socket.
+        ws.send(TMsg::Binary(crate::jpeg::solid(64, 48, [1, 2, 3]).into()))
+            .await
+            .unwrap();
+        let r = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(r.contains("\"w\":64"), "{r}");
     }
 }

@@ -4,7 +4,7 @@
 
 [package]
 name = "mtgcatweb"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 description = "HTTPS web camera for mtgcat: a phone browser streams its camera into a v4l2loopback device"
 license = "AGPL-3.0-only"

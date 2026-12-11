@@ -25,6 +25,12 @@ See LICENSE and NOTICE for details.
   label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #aaa; }
   select, input[type=range] { width: 100%; font-size: 15px; }
   .row { flex-direction: row; align-items: center; gap: 8px; }
+  .btn { font-size: 16px; padding: 10px; border: 0; border-radius: 10px; background: #333; color: #eee; }
+  .btn:disabled { opacity: .45; }
+  .btn.lit { background: #d9a400; color: #000; }
+  #cams { display: grid; grid-template-columns: 1fr auto; gap: 8px; grid-column: 1 / -1; }
+  #gpsinfo { font: 12px ui-monospace, Menlo, monospace; color: #9c9; grid-column: 1 / -1; }
+  .hint { font-size: 11px; color: #888; }
 </style>
 </head>
 <body>
@@ -37,6 +43,14 @@ See LICENSE and NOTICE for details.
   </div>
   <div id="bar">
     <button id="go">Start camera</button>
+    <div id="cams">
+      <label>Camera
+        <select id="cam"><option value="">Rear camera (default)</option></select>
+      </label>
+      <button id="flip" class="btn" disabled>Flip camera</button>
+    </div>
+    <button id="flash" class="btn" disabled>Flash: Off</button>
+    <div class="hint" id="flashhint">Flash unavailable until the camera starts</div>
     <label>Camera resolution
       <select id="res">
         <option value="3840x2160">4K (3840x2160)</option>
@@ -51,6 +65,8 @@ See LICENSE and NOTICE for details.
       <input id="q" type="range" min="0.4" max="0.95" step="0.05" value="0.8">
     </label>
     <label class="row"><input id="ov" type="checkbox"> Show mtgcat overlay</label>
+    <label class="row"><input id="gps" type="checkbox"> Collect GPS</label>
+    <div id="gpsinfo"></div>
   </div>
 </div>
 <script>
@@ -79,18 +95,35 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && running && !wakeLock) lockScreen();
 });
 
-async function openCamera() {
+// Camera choice: { deviceId } for a listed camera, else { facing } "environment" | "user".
+let camChoice = { facing: "environment" };
+let switching = false;
+
+function videoConstraints() {
   const [w, h] = $("res").value.split("x").map(Number);
-  const c = {
-    audio: false,
-    video: {
-      facingMode: { ideal: "environment" },
-      width: { ideal: w }, height: { ideal: h },
-      frameRate: { ideal: 30 },
-      advanced: [{ focusMode: "continuous" }],
-    },
+  const v = {
+    width: { ideal: w }, height: { ideal: h },
+    frameRate: { ideal: 30 },
+    advanced: [{ focusMode: "continuous" }],
   };
-  stream = await navigator.mediaDevices.getUserMedia(c);
+  if (camChoice.deviceId) v.deviceId = { exact: camChoice.deviceId };
+  else v.facingMode = { ideal: camChoice.facing || "environment" };
+  return { audio: false, video: v };
+}
+
+async function openCamera() {
+  const old = stream;
+  if (old) { old.getTracks().forEach((t) => t.stop()); stream = null; track = null; video.srcObject = null; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(videoConstraints());
+  } catch (e) {
+    if (!old) throw e;
+    if (camChoice.deviceId) {                   // a listed camera that won't open: back to the rear camera
+      camChoice = { facing: "environment" };
+      lastErr = "Could not open that camera: " + e.message;
+    }
+    stream = await navigator.mediaDevices.getUserMedia(videoConstraints());
+  }
   track = stream.getVideoTracks()[0];
   try {
     const caps = track.getCapabilities ? track.getCapabilities() : {};
@@ -100,7 +133,135 @@ async function openCamera() {
   } catch (e) { /* focus control is optional */ }
   video.srcObject = stream;
   await video.play();
+  await listCameras();
+  setupTorch();
 }
+
+async function listCameras() {
+  const sel = $("cam");
+  let cams = [];
+  try { cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput"); } catch (e) {}
+  const cur = track ? (track.getSettings().deviceId || "") : "";
+  sel.innerHTML = "";
+  if (!cams.length) {
+    const o = document.createElement("option"); o.value = ""; o.textContent = "Rear camera (default)"; sel.appendChild(o);
+  }
+  cams.forEach((d, i) => {
+    const o = document.createElement("option");
+    o.value = d.deviceId;
+    o.textContent = d.label || ("Camera " + (i + 1));
+    sel.appendChild(o);
+  });
+  if (cur && cams.some((d) => d.deviceId === cur)) sel.value = cur;
+  else if (camChoice.deviceId && cams.some((d) => d.deviceId === camChoice.deviceId)) sel.value = camChoice.deviceId;
+  $("flip").disabled = !stream;
+  window.__mtgcatCams = cams;
+}
+
+async function switchCamera(choice) {
+  if (switching) return;
+  switching = true;
+  const prev = camChoice;
+  camChoice = choice;
+  try {
+    await openCamera();
+  } catch (e) {
+    camChoice = prev;
+    lastErr = "Could not switch camera: " + e.message;
+    if (!stream) { try { await openCamera(); } catch (e2) { lastErr += "; camera stopped"; } }
+  } finally { switching = false; say(lastErr); }
+}
+$("cam").onchange = () => {
+  const id = $("cam").value;
+  if (!id) return;
+  if (stream) switchCamera({ deviceId: id }); else camChoice = { deviceId: id };
+};
+$("flip").onclick = () => {
+  const cams = window.__mtgcatCams || [];
+  if (cams.length >= 2) {
+    const cur = track ? track.getSettings().deviceId : "";
+    let i = cams.findIndex((d) => d.deviceId === cur);
+    if (i < 0) i = cams.findIndex((d) => d.deviceId === $("cam").value);
+    switchCamera({ deviceId: cams[(i + 1) % cams.length].deviceId });
+  } else {
+    const f = track && track.getSettings().facingMode;
+    const now = f || camChoice.facing || "environment";
+    switchCamera({ facing: now === "user" ? "environment" : "user" });
+  }
+};
+
+// Flash / torch
+let torchOn = false, torchOk = false;
+function setFlashUi() {
+  const b = $("flash");
+  b.disabled = !torchOk;
+  b.textContent = "Flash: " + (torchOn ? "On" : "Off");
+  b.classList.toggle("lit", torchOn);
+}
+function setupTorch() {
+  torchOn = false; torchOk = false;
+  let caps = null;
+  try { caps = track && track.getCapabilities ? track.getCapabilities() : null; } catch (e) { caps = null; }
+  try {
+    const t = caps ? caps.torch : undefined;
+    torchOk = t === true || (Array.isArray(t) && t.includes(true));
+  } catch (e) { torchOk = false; }
+  $("flashhint").textContent = torchOk ? "" : "Flash unavailable on this lens/browser";
+  $("flashhint").style.display = torchOk ? "none" : "block";
+  setFlashUi();
+}
+function setupTorchStopped() {
+  torchOn = false; torchOk = false;
+  $("flip").disabled = true;
+  $("flashhint").textContent = "Flash unavailable until the camera starts";
+  $("flashhint").style.display = "block";
+  setFlashUi();
+}
+$("flash").onclick = async () => {
+  if (!track || !torchOk) return;
+  const want = !torchOn;
+  try {
+    await track.applyConstraints({ advanced: [{ torch: want }] });
+    torchOn = want; lastErr = "";
+  } catch (e) {
+    lastErr = "Flash: " + (e.message || e.name || "could not change");
+  }
+  setFlashUi(); say(lastErr);
+};
+
+// GPS (opt-in)
+let gpsWatch = null, gpsLast = null;
+function gpsSend(obj) {
+  const body = JSON.stringify(obj);
+  if (ws && ws.readyState === 1) { try { ws.send(body); return; } catch (e) {} }
+  fetch("/api/gps", { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch(() => {});
+}
+function gpsShow(t) { $("gpsinfo").textContent = t; }
+function gpsStart() {
+  if (!("geolocation" in navigator)) { gpsShow("GPS: not available in this browser"); $("gps").checked = false; return; }
+  gpsShow("GPS: waiting for a fix...");
+  gpsWatch = navigator.geolocation.watchPosition((pos) => {
+    const c = pos.coords;
+    const num = (x) => (x === null || x === undefined || !isFinite(x)) ? null : x;
+    gpsLast = {
+      lat: c.latitude, lon: c.longitude, accuracy_m: num(c.accuracy),
+      altitude_m: num(c.altitude), heading: num(c.heading), speed: num(c.speed), ts_ms: pos.timestamp,
+    };
+    gpsShow("GPS: " + c.latitude.toFixed(6) + ", " + c.longitude.toFixed(6) + "  \u00b1" + Math.round(c.accuracy) + " m" +
+      (num(c.altitude) !== null ? "  alt " + Math.round(c.altitude) + " m" : ""));
+    gpsSend(gpsLast);
+  }, (err) => {
+    gpsShow("GPS error: " + err.message);
+  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 });
+}
+function gpsStop() {
+  if (gpsWatch !== null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; }
+  gpsLast = null;
+  gpsShow("");
+  gpsSend({ clear: true });
+}
+$("gps").onchange = () => { if ($("gps").checked) gpsStart(); else gpsStop(); };
+
 
 let reconnTimer = null;
 function openSocket() {
@@ -108,7 +269,11 @@ function openSocket() {
     const s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
     let opened = false;
     s.binaryType = "arraybuffer";
-    s.onopen = () => { opened = true; resolve(s); };
+    s.onopen = () => {
+      opened = true;
+      if (gpsLast) { try { s.send(JSON.stringify(gpsLast)); } catch (e) {} }   // after a reconnect
+      resolve(s);
+    };
     s.onerror = () => { if (!opened) reject(new Error("WebSocket failed")); };
     s.onmessage = (ev) => {
       inFlight = Math.max(0, inFlight - 1);
@@ -203,12 +368,14 @@ function stop() {
   clearTimeout(timer); clearTimeout(reconnTimer); reconnTimer = null;
   if (ws) { try { ws.close(); } catch (e) {} ws = null; }
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; track = null; }
+  video.srcObject = null;
+  setupTorchStopped();
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   inFlight = 0;
   go.textContent = "Start camera"; go.classList.remove("on");
 }
 go.onclick = () => (running ? stop() : start());
-$("res").onchange = async () => { if (running) { stop(); await start(); } };
+$("res").onchange = async () => { if (stream) await switchCamera(camChoice); };
 // ?autostart=1 (used by the headless test on buzz) starts without a tap.
 if (new URLSearchParams(location.search).get("autostart") === "1") start();
 </script>
