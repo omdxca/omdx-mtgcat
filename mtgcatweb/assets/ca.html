@@ -1,0 +1,32 @@
+<!doctype html>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Ryan Warren
+See LICENSE and NOTICE for details.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mtgcat camera: trust the omdx local CA</title>
+<style>
+  body { font: 17px -apple-system, system-ui, sans-serif; max-width: 34em; margin: 1.5em auto; padding: 0 1em; background: #111; color: #eee; }
+  a.btn { display: block; text-align: center; padding: 16px; margin: 1em 0; border-radius: 12px; background: #2a7; color: #fff; font-weight: 600; text-decoration: none; }
+  code { font-size: 13px; word-break: break-all; color: #ccc; }
+  li { margin: .5em 0; }
+</style>
+</head>
+<body>
+<h1>mtgcat camera</h1>
+<p>Do this once per phone, so it trusts mtgcatweb's HTTPS certificate.</p>
+<a class="btn" href="/ca.crt">1. Download the omdx local CA</a>
+<ol>
+  <li>Open this page in <b>Safari</b> (Chrome on iPhone can't install profiles) and tap the button above, then tap <b>Allow</b>.</li>
+  <li>Settings &gt; <b>Profile Downloaded</b> (or General &gt; VPN &amp; Device Management) &gt; <b>omdx local CA</b> &gt; Install.</li>
+  <li>Settings &gt; General &gt; About &gt; <b>Certificate Trust Settings</b> &gt; turn on <b>omdx local CA</b>. Without this step the browser still warns.</li>
+  <li>Open the camera in Chrome or Safari: <a href="{{CAMERA_URL}}">{{CAMERA_URL}}</a></li>
+</ol>
+<p>The CA can only vouch for local names (<code>*.local</code>, buzz, 192.168.8.x, 10.77.0.x), not real websites.</p>
+<p>SHA-256 fingerprint, to compare with the one in the profile details:<br><code>{{FINGERPRINT}}</code></p>
+</body>
+</html>

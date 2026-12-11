@@ -1,0 +1,216 @@
+<!doctype html>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Ryan Warren
+See LICENSE and NOTICE for details.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>mtgcat camera</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 15px -apple-system, system-ui, sans-serif; }
+  #wrap { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  #view { position: relative; flex: 1; overflow: hidden; background: #000; }
+  video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  #overlay { display: none; background: #000; }
+  #stats { position: absolute; left: 8px; top: calc(8px + env(safe-area-inset-top)); background: rgba(0,0,0,.6); padding: 6px 9px; border-radius: 8px; font: 13px ui-monospace, Menlo, monospace; white-space: pre; }
+  #msg { position: absolute; left: 8px; right: 8px; bottom: 8px; color: #fc6; background: rgba(0,0,0,.6); padding: 6px 9px; border-radius: 8px; display: none; }
+  #bar { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: #111; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; align-items: center; }
+  #go { grid-column: 1 / -1; font-size: 22px; font-weight: 600; padding: 18px; border: 0; border-radius: 14px; background: #2a7; color: #fff; }
+  #go.on { background: #c33; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #aaa; }
+  select, input[type=range] { width: 100%; font-size: 15px; }
+  .row { flex-direction: row; align-items: center; gap: 8px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view">
+    <video id="video" playsinline muted autoplay></video>
+    <img id="overlay" alt="mtgcat overlay">
+    <div id="stats">tap Start</div>
+    <div id="msg"></div>
+  </div>
+  <div id="bar">
+    <button id="go">Start camera</button>
+    <label>Camera resolution
+      <select id="res">
+        <option value="3840x2160">4K (3840x2160)</option>
+        <option value="1920x1080" selected>1080p (1920x1080)</option>
+        <option value="1280x720">720p (1280x720)</option>
+      </select>
+    </label>
+    <label>Send rate: <span id="fpsv">12</span> fps
+      <input id="fps" type="range" min="1" max="30" value="12">
+    </label>
+    <label>JPEG quality: <span id="qv">0.80</span>
+      <input id="q" type="range" min="0.4" max="0.95" step="0.05" value="0.8">
+    </label>
+    <label class="row"><input id="ov" type="checkbox"> Show mtgcat overlay</label>
+  </div>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const video = $("video"), stats = $("stats"), msg = $("msg"), go = $("go");
+const canvas = document.createElement("canvas");
+const ctx = canvas.getContext("2d", { alpha: false });
+let stream = null, ws = null, wakeLock = null, running = false, timer = null;
+let inFlight = 0, sent = 0, acked = 0, bytes = 0, lastErr = "";
+let sentWin = [], server = null, track = null;
+
+function say(t) { msg.textContent = t; msg.style.display = t ? "block" : "none"; }
+function fps() { return +$("fps").value; }
+$("fps").oninput = () => { $("fpsv").textContent = fps(); };
+$("q").oninput = () => { $("qv").textContent = (+$("q").value).toFixed(2); };
+
+async function lockScreen() {
+  if (!("wakeLock" in navigator)) { lastErr = "no Screen Wake Lock in this browser: turn off Auto-Lock"; return; }
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch (e) { lastErr = "wake lock: " + e.message; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && running && !wakeLock) lockScreen();
+});
+
+async function openCamera() {
+  const [w, h] = $("res").value.split("x").map(Number);
+  const c = {
+    audio: false,
+    video: {
+      facingMode: { ideal: "environment" },
+      width: { ideal: w }, height: { ideal: h },
+      frameRate: { ideal: 30 },
+      advanced: [{ focusMode: "continuous" }],
+    },
+  };
+  stream = await navigator.mediaDevices.getUserMedia(c);
+  track = stream.getVideoTracks()[0];
+  try {
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.focusMode && caps.focusMode.includes("continuous")) {
+      await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+    }
+  } catch (e) { /* focus control is optional */ }
+  video.srcObject = stream;
+  await video.play();
+}
+
+let reconnTimer = null;
+function openSocket() {
+  return new Promise((resolve, reject) => {
+    const s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    let opened = false;
+    s.binaryType = "arraybuffer";
+    s.onopen = () => { opened = true; resolve(s); };
+    s.onerror = () => { if (!opened) reject(new Error("WebSocket failed")); };
+    s.onmessage = (ev) => {
+      inFlight = Math.max(0, inFlight - 1);
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.ok) acked++; else if (m.error) lastErr = "server: " + m.error;
+      } catch (e) {}
+    };
+    s.onclose = () => {
+      if (!opened) { reject(new Error("WebSocket failed")); return; }
+      if (ws !== s) return;           // an old socket, or stop() closed it
+      ws = null; inFlight = 0;
+      if (running) { lastErr = "connection lost, reconnecting"; scheduleReconnect(1000); }
+    };
+  });
+}
+// One reconnect chain at a time, so a flapping server never leaves extra sockets open.
+function scheduleReconnect(ms) {
+  if (reconnTimer) return;
+  reconnTimer = setTimeout(async () => {
+    reconnTimer = null;
+    if (!running || ws) return;
+    try { ws = await openSocket(); lastErr = ""; } catch (e) { scheduleReconnect(2000); }
+  }, ms);
+}
+
+function sendFrame() {
+  if (!running) return;
+  timer = setTimeout(sendFrame, 1000 / fps());
+  if (!ws || ws.readyState !== 1 || inFlight >= 2 || ws.bufferedAmount > 4e6) return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return;
+  if (canvas.width !== vw || canvas.height !== vh) { canvas.width = vw; canvas.height = vh; }
+  ctx.drawImage(video, 0, 0, vw, vh);
+  inFlight++;
+  canvas.toBlob((b) => {
+    if (!b || !ws || ws.readyState !== 1) { inFlight = Math.max(0, inFlight - 1); return; }
+    ws.send(b);
+    sent++; bytes += b.size; sentWin.push(performance.now());
+  }, "image/jpeg", +$("q").value);
+}
+
+async function poll() {
+  if (!running) return;
+  try { server = await (await fetch("/api/status", { cache: "no-store" })).json(); } catch (e) { server = null; }
+  const now = performance.now();
+  sentWin = sentWin.filter((t) => now - t < 2000);
+  const s = track ? track.getSettings() : {};
+  const sendFps = sentWin.length > 1 ? ((sentWin.length - 1) * 1000 / (now - sentWin[0])) : 0;
+  stats.textContent =
+    "camera " + (video.videoWidth || "?") + "x" + (video.videoHeight || "?") + " @ " + (s.frameRate ? Math.round(s.frameRate) : "?") + " fps" +
+    "\nsending " + sendFps.toFixed(1) + " fps, " + (sent ? Math.round(bytes / sent / 1024) : 0) + " KB/frame" +
+    (server ? "\nserver " + server.fps_in.toFixed(1) + " fps in, device: " + server.sink : "\nserver: no status") +
+    (wakeLock ? "\nscreen kept awake" : "");
+  say(lastErr);
+  setTimeout(poll, 1000);
+}
+
+let ovTimer = null;
+function overlayLoop() {
+  const img = $("overlay");
+  if (!$("ov").checked) return;
+  const next = new Image();
+  next.onload = () => { img.src = next.src; ovTimer = setTimeout(overlayLoop, 150); };
+  next.onerror = () => { lastErr = "mtgcat overlay not available: run mtgcat -d /dev/video10 --focus auto --preview 127.0.0.1:8090"; ovTimer = setTimeout(overlayLoop, 2000); };
+  next.src = "/preview/snapshot.jpg?t=" + Date.now();
+}
+$("ov").onchange = () => {
+  $("overlay").style.display = $("ov").checked ? "block" : "none";
+  clearTimeout(ovTimer);
+  if ($("ov").checked) overlayLoop(); else lastErr = "";
+};
+
+async function start() {
+  go.disabled = true;
+  lastErr = "";
+  try {
+    if (!window.isSecureContext || !navigator.mediaDevices) throw new Error("camera needs HTTPS with a trusted certificate (install the CA first)");
+    await openCamera();
+    ws = await openSocket();
+    running = true;
+    await lockScreen();
+    go.textContent = "Stop"; go.classList.add("on");
+    sendFrame(); poll();
+  } catch (e) {
+    say("Could not start: " + e.message);
+    stop();
+  } finally { go.disabled = false; }
+}
+function stop() {
+  running = false;
+  clearTimeout(timer); clearTimeout(reconnTimer); reconnTimer = null;
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; track = null; }
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  inFlight = 0;
+  go.textContent = "Start camera"; go.classList.remove("on");
+}
+go.onclick = () => (running ? stop() : start());
+$("res").onchange = async () => { if (running) { stop(); await start(); } };
+// ?autostart=1 (used by the headless test on buzz) starts without a tap.
+if (new URLSearchParams(location.search).get("autostart") === "1") start();
+</script>
+</body>
+</html>

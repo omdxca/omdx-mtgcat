@@ -71,7 +71,7 @@ else
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help check-cargo build build-release release publish test deps install install-local uninstall uninstall-deb deb deb-cargo-deb deb-dpkg-deb clean
+.PHONY: help check-cargo build build-release release publish test deps install install-local uninstall uninstall-deb deb deb-cargo-deb deb-dpkg-deb clean web web-test install-web-local
 
 help: ## Show this help
 	@echo "$(NAME) $(VERSION)"
@@ -104,6 +104,19 @@ install-local: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local
 	test ! -f docs/USAGE.md || install -Dm644 docs/USAGE.md $(DESTDIR)$(DOCDIR)/docs/USAGE.md
 	test ! -f LICENSE || install -Dm644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
 	test ! -f NOTICE || install -Dm644 NOTICE $(DESTDIR)$(DOCDIR)/NOTICE
+
+# mtgcatweb: the phone web camera (own crate in mtgcatweb/, see mtgcatweb/README.md).
+WEB_BIN := mtgcatweb/target/release/mtgcatweb
+
+web: ## Build mtgcatweb (phone web camera): mtgcatweb/target/release/mtgcatweb
+	@command -v $(CARGO) >/dev/null || { echo "error: $(CARGO) not found (rustup toolchain expected in ~/.cargo/bin)"; exit 1; }
+	$(CARGO) build --release --manifest-path mtgcatweb/Cargo.toml $(CARGOFLAGS)
+
+web-test: ## Run mtgcatweb's tests (no camera, no phone needed)
+	$(CARGO) test --manifest-path mtgcatweb/Cargo.toml $(CARGOFLAGS)
+
+install-web-local: web ## Install mtgcatweb to $(DESTDIR)$(PREFIX)/bin (default ~/.local), no sudo
+	install -Dm755 $(WEB_BIN) $(DESTDIR)$(BINDIR)/mtgcatweb
 
 uninstall: ## Remove what `make install-local` installed (cached card data in the user's data dir is kept)
 	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
