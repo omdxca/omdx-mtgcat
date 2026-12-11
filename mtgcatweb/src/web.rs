@@ -289,7 +289,22 @@ mod tests {
             "1920",
             "/ws",
             "image/jpeg",
+            // v0.0.3: full-screen camera, slim bar, settings drawer collapsed by default
+            "100dvh",
+            "id=\"settingsbtn\"",
+            "id=\"drawer\"",
+            "id=\"ovbanner\"",
+            "enumerateDevices",
+            "watchPosition",
         ] {
+            assert!(
+                !body.contains("id=\"drawer\" class=\"open\""),
+                "drawer must start collapsed"
+            );
+            assert!(
+                !body.contains("alt=\"mtgcat overlay\""),
+                "overlay alt text would overlap the HUD"
+            );
             assert!(body.contains(needle), "page lacks {needle}");
         }
         let (st, ct, body) = get(app.clone(), "/api/status").await;

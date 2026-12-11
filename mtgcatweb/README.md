@@ -91,3 +91,20 @@ HTTP/1.1 only, so WebSockets stay plain RFC 6455.
     `{"clear":true}`. `DELETE /api/gps` also clears. Invalid input gets 400.
   - `GET /api/status` has `"gps"`, which is `null` or the latest fix plus
     `received_at_s`. It holds only the latest fix, in memory.
+
+## v0.0.3: full-screen camera and settings drawer
+
+- The camera preview fills the screen (`100dvh`, `object-fit: contain`). A
+  slim bottom bar holds only **Start/Stop**, **Flip**, **Flash off/on** and
+  **Settings**.
+- **Settings** slides up a drawer over the bottom of the camera. It starts
+  collapsed and holds the camera lens list, resolution, send rate, JPEG
+  quality, the flash hint, **Show mtgcat overlay** and **Collect GPS**.
+  **Done**, or Settings again, closes it.
+- The stats, the overlay banner and messages are stacked in one HUD column
+  at the top left, so nothing overlaps. The overlay `<img>` has an empty
+  `alt`, so its alt text can't show over the stats while it isn't loaded.
+- If **Show mtgcat overlay** is ticked while mtgcat isn't serving its
+  preview, the live camera stays visible and a small banner says it's
+  waiting for `mtgcat --preview 127.0.0.1:8090`. The overlay appears by
+  itself once snapshots load.

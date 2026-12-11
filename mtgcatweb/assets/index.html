@@ -12,45 +12,63 @@ See LICENSE and NOTICE for details.
 <title>mtgcat camera</title>
 <style>
   :root { color-scheme: dark; }
-  html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 15px -apple-system, system-ui, sans-serif; }
-  #wrap { position: fixed; inset: 0; display: flex; flex-direction: column; }
-  #view { position: relative; flex: 1; overflow: hidden; background: #000; }
+  html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: #000; color: #eee; font: 15px -apple-system, system-ui, sans-serif; -webkit-user-select: none; user-select: none; }
+  #wrap { position: fixed; inset: 0; height: 100dvh; display: flex; flex-direction: column; }
+  #view { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000; }
   video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   #overlay { display: none; background: #000; }
-  #stats { position: absolute; left: 8px; top: calc(8px + env(safe-area-inset-top)); background: rgba(0,0,0,.6); padding: 6px 9px; border-radius: 8px; font: 13px ui-monospace, Menlo, monospace; white-space: pre; }
-  #msg { position: absolute; left: 8px; right: 8px; bottom: 8px; color: #fc6; background: rgba(0,0,0,.6); padding: 6px 9px; border-radius: 8px; display: none; }
-  #bar { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: #111; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; align-items: center; }
-  #go { grid-column: 1 / -1; font-size: 22px; font-weight: 600; padding: 18px; border: 0; border-radius: 14px; background: #2a7; color: #fff; }
+  /* HUD stack: stats, messages, overlay banner, one under the other, never overlapping */
+  #hud { position: absolute; left: 8px; right: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; z-index: 2; }
+  #hud > div { max-width: 100%; background: rgba(0,0,0,.55); padding: 5px 9px; border-radius: 8px; }
+  #stats { font: 12px ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #msg { color: #fc6; display: none; font-size: 13px; }
+  #ovbanner { color: #9cf; display: none; font-size: 13px; }
+  #bar { flex: none; display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: #111; border-top: 1px solid #222; z-index: 4; }
+  #bar button { font-size: 15px; font-weight: 600; padding: 12px 4px; border: 0; border-radius: 12px; background: #333; color: #eee; min-width: 0; white-space: nowrap; }
+  #bar button:disabled { opacity: .45; }
+  #go { background: #2a7; color: #fff; }
   #go.on { background: #c33; }
-  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #aaa; }
-  select, input[type=range] { width: 100%; font-size: 15px; }
-  .row { flex-direction: row; align-items: center; gap: 8px; }
-  .btn { font-size: 16px; padding: 10px; border: 0; border-radius: 10px; background: #333; color: #eee; }
-  .btn:disabled { opacity: .45; }
-  .btn.lit { background: #d9a400; color: #000; }
-  #cams { display: grid; grid-template-columns: 1fr auto; gap: 8px; grid-column: 1 / -1; }
-  #gpsinfo { font: 12px ui-monospace, Menlo, monospace; color: #9c9; grid-column: 1 / -1; }
-  .hint { font-size: 11px; color: #888; }
+  #flash.lit { background: #d9a400; color: #000; }
+  #settingsbtn[aria-expanded="true"] { background: #456; }
+  /* Settings drawer: collapsed by default, slides up over the bottom of the camera */
+  #drawer { position: fixed; left: 0; right: 0; bottom: var(--barh, 70px); z-index: 3; background: rgba(17,17,17,.97); border-radius: 16px 16px 0 0; box-shadow: 0 -6px 24px rgba(0,0,0,.6);
+            padding: 10px 14px 14px; max-height: calc(100dvh - var(--barh, 70px) - 8px); overflow-y: auto;
+            display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; align-items: start;
+            transform: translateY(105%); transition: transform .22s ease; visibility: hidden; }
+  #drawer.open { transform: translateY(0); visibility: visible; }
+  #drawer h2 { grid-column: 1 / -1; margin: 0; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+  #drawer h2 button { font-size: 15px; padding: 6px 12px; border: 0; border-radius: 10px; background: #333; color: #eee; }
+  #drawer label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #aaa; }
+  #drawer label.full, #drawer .full { grid-column: 1 / -1; }
+  #drawer select, #drawer input[type=range] { width: 100%; font-size: 16px; }
+  #drawer .row { flex-direction: row; align-items: center; gap: 8px; color: #eee; font-size: 15px; }
+  #drawer .row input { width: 22px; height: 22px; }
+  #gpsinfo { font: 12px ui-monospace, Menlo, monospace; color: #9c9; }
+  .hint { font-size: 12px; color: #888; }
 </style>
 </head>
 <body>
 <div id="wrap">
   <div id="view">
     <video id="video" playsinline muted autoplay></video>
-    <img id="overlay" alt="mtgcat overlay">
-    <div id="stats">tap Start</div>
-    <div id="msg"></div>
+    <img id="overlay" alt="" aria-label="mtgcat overlay">
+    <div id="hud">
+      <div id="stats">tap Start</div>
+      <div id="ovbanner"></div>
+      <div id="msg"></div>
+    </div>
   </div>
   <div id="bar">
-    <button id="go">Start camera</button>
-    <div id="cams">
-      <label>Camera
-        <select id="cam"><option value="">Rear camera (default)</option></select>
-      </label>
-      <button id="flip" class="btn" disabled>Flip camera</button>
-    </div>
-    <button id="flash" class="btn" disabled>Flash: Off</button>
-    <div class="hint" id="flashhint">Flash unavailable until the camera starts</div>
+    <button id="go">Start</button>
+    <button id="flip" disabled>Flip</button>
+    <button id="flash" disabled>Flash off</button>
+    <button id="settingsbtn" aria-expanded="false" aria-controls="drawer">Settings</button>
+  </div>
+  <div id="drawer" aria-hidden="true">
+    <h2>Settings <button id="drawerclose">Done</button></h2>
+    <label class="full">Camera lens
+      <select id="cam"><option value="">Rear camera (default)</option></select>
+    </label>
     <label>Camera resolution
       <select id="res">
         <option value="3840x2160">4K (3840x2160)</option>
@@ -64,9 +82,10 @@ See LICENSE and NOTICE for details.
     <label>JPEG quality: <span id="qv">0.80</span>
       <input id="q" type="range" min="0.4" max="0.95" step="0.05" value="0.8">
     </label>
-    <label class="row"><input id="ov" type="checkbox"> Show mtgcat overlay</label>
-    <label class="row"><input id="gps" type="checkbox"> Collect GPS</label>
-    <div id="gpsinfo"></div>
+    <div class="hint" id="flashhint">Flash unavailable until the camera starts</div>
+    <label class="row full"><input id="ov" type="checkbox"> Show mtgcat overlay</label>
+    <label class="row full"><input id="gps" type="checkbox"> Collect GPS</label>
+    <div id="gpsinfo" class="full"></div>
   </div>
 </div>
 <script>
@@ -195,7 +214,7 @@ let torchOn = false, torchOk = false;
 function setFlashUi() {
   const b = $("flash");
   b.disabled = !torchOk;
-  b.textContent = "Flash: " + (torchOn ? "On" : "Off");
+  b.textContent = torchOn ? "Flash on" : "Flash off";
   b.classList.toggle("lit", torchOn);
 }
 function setupTorch() {
@@ -333,19 +352,43 @@ async function poll() {
 }
 
 let ovTimer = null;
+function ovBanner(t) { const b = $("ovbanner"); b.textContent = t; b.style.display = t ? "block" : "none"; }
+// The overlay image only covers the live camera once a snapshot has loaded; until
+// then (mtgcat not serving yet) the camera stays visible under a small banner.
 function overlayLoop() {
   const img = $("overlay");
   if (!$("ov").checked) return;
   const next = new Image();
-  next.onload = () => { img.src = next.src; ovTimer = setTimeout(overlayLoop, 150); };
-  next.onerror = () => { lastErr = "mtgcat overlay not available: run mtgcat -d /dev/video10 --focus auto --preview 127.0.0.1:8090"; ovTimer = setTimeout(overlayLoop, 2000); };
+  next.onload = () => {
+    if (!$("ov").checked) return;
+    img.src = next.src; img.style.display = "block"; ovBanner("");
+    ovTimer = setTimeout(overlayLoop, 150);
+  };
+  next.onerror = () => {
+    if (!$("ov").checked) return;
+    img.style.display = "none";
+    ovBanner("mtgcat overlay not available yet: waiting for mtgcat --preview 127.0.0.1:8090");
+    ovTimer = setTimeout(overlayLoop, 2000);
+  };
   next.src = "/preview/snapshot.jpg?t=" + Date.now();
 }
 $("ov").onchange = () => {
-  $("overlay").style.display = $("ov").checked ? "block" : "none";
   clearTimeout(ovTimer);
-  if ($("ov").checked) overlayLoop(); else lastErr = "";
+  if ($("ov").checked) { ovBanner("loading mtgcat overlay..."); overlayLoop(); }
+  else { $("overlay").style.display = "none"; ovBanner(""); }
 };
+
+// Settings drawer (collapsed by default)
+function setDrawer(open) {
+  const d = $("drawer");
+  document.documentElement.style.setProperty("--barh", $("bar").offsetHeight + "px");
+  d.classList.toggle("open", open);
+  d.setAttribute("aria-hidden", open ? "false" : "true");
+  $("settingsbtn").setAttribute("aria-expanded", open ? "true" : "false");
+}
+$("settingsbtn").onclick = () => setDrawer(!$("drawer").classList.contains("open"));
+$("drawerclose").onclick = () => setDrawer(false);
+window.addEventListener("resize", () => document.documentElement.style.setProperty("--barh", $("bar").offsetHeight + "px"));
 
 async function start() {
   go.disabled = true;
@@ -372,7 +415,7 @@ function stop() {
   setupTorchStopped();
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   inFlight = 0;
-  go.textContent = "Start camera"; go.classList.remove("on");
+  go.textContent = "Start"; go.classList.remove("on");
 }
 go.onclick = () => (running ? stop() : start());
 $("res").onchange = async () => { if (stream) await switchCamera(camChoice); };
