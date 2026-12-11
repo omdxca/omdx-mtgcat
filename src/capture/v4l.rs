@@ -6,7 +6,7 @@
 //! libv4l needed). A background thread keeps only the newest frame so slow
 //! OCR never works on stale images.
 
-use super::{Frame, FrameSource};
+use super::{Frame, FrameSource, HiresSwitch};
 use anyhow::{anyhow, bail, Result};
 use crate::preview::{Hub, RawKind};
 use image::RgbImage;
@@ -75,7 +75,94 @@ pub struct CameraSource {
     start: Instant,
     thread: Option<std::thread::JoinHandle<()>>,
     pub description: String,
+    path: String,
+    /// The mode asked for (size, --pixel-format) and the preview hub: what `hires_end` goes back to.
+    asked: (u32, u32, String),
+    hub: Option<Arc<Hub>>,
+    /// Largest mode the camera offers (any pixel format), from VIDIOC_ENUM_FRAMESIZES.
+    max_mode: Option<(u32, u32, &'static str)>,
+    /// Newest camera frame as captured, for the preview to show while a hi-res still is taken.
+    last_raw: Option<(RawKind, Vec<u8>)>,
+    /// In the hi-res mode: the control values before the switch, and the thread that keeps the
+    /// preview showing the last normal frame.
+    hires: Option<(Vec<super::controls::CtrlValue>, Freezer)>,
 }
+
+/// Keeps pushing one frame to the preview hub (the camera's own frames are not shown while it
+/// runs in a mode of another size and field of view).
+struct Freezer {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Freezer {
+    fn start(hub: Option<Arc<Hub>>, frame: Option<(RawKind, Vec<u8>)>) -> Freezer {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = match (hub, frame) {
+            (Some(h), Some((kind, data))) => {
+                let st = stop.clone();
+                std::thread::Builder::new()
+                    .name("preview-hold".into())
+                    .spawn(move || {
+                        while !st.load(Ordering::Relaxed) {
+                            if h.want_raw() {
+                                h.push_raw(kind, data.clone());
+                            }
+                            std::thread::sleep(Duration::from_millis(30));
+                        }
+                    })
+                    .ok()
+            }
+            _ => None,
+        };
+        Freezer { stop, thread }
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Freezer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The largest frame size among the modes (fourcc, width, height) a camera lists, MJPG before YUYV
+/// at the same size (other pixel formats are not read by mtgcat).
+pub fn pick_max_mode(modes: &[(String, u32, u32)]) -> Option<(u32, u32, &'static str)> {
+    modes
+        .iter()
+        .filter_map(|(f, w, h)| match f.as_str() {
+            "MJPG" => Some((*w, *h, "mjpg")),
+            "YUYV" => Some((*w, *h, "yuyv")),
+            _ => None,
+        })
+        .max_by_key(|(w, h, f)| ((*w as u64) * (*h as u64), *f == "mjpg"))
+}
+
+/// Every (fourcc, width, height) the device lists; a stepwise range counts with its largest size.
+fn list_modes(dev: &Device) -> Vec<(String, u32, u32)> {
+    let mut out = Vec::new();
+    for f in dev.enum_formats().unwrap_or_default() {
+        let name = f.fourcc.str().unwrap_or("").to_string();
+        for fs in dev.enum_framesizes(f.fourcc).unwrap_or_default() {
+            match fs.size {
+                v4l::framesize::FrameSizeEnum::Discrete(d) => out.push((name.clone(), d.width, d.height)),
+                v4l::framesize::FrameSizeEnum::Stepwise(s) => out.push((name.clone(), s.max_width, s.max_height)),
+            }
+        }
+    }
+    out
+}
+
+/// How long frames are not used after switching to the hi-res mode: the C920 needs about this long
+/// for exposure to settle and the lens to get back to its position after a stream restart.
+pub const HIRES_SETTLE: Duration = Duration::from_millis(700);
 
 pub fn yuyv_to_rgb(buf: &[u8], w: u32, h: u32) -> Option<RgbImage> {
     if buf.len() < (w * h * 2) as usize {
@@ -121,6 +208,7 @@ impl CameraSource {
             }
         }
         let (pix, fmt) = chosen.ok_or_else(|| anyhow!("{path} supports neither MJPG nor YUYV"))?;
+        let max_mode = pick_max_mode(&list_modes(&dev));
         let _ = dev.set_params(&v4l::video::capture::Parameters::with_fps(30));
         let description = format!("{} ({}) {}x{} {:?}", caps.card, path, fmt.width, fmt.height, pix);
         let shared = Arc::new(Shared { latest: Mutex::new((0, None, None)), cv: Condvar::new() });
@@ -130,6 +218,7 @@ impl CameraSource {
         let dev_path = path.to_string();
         let (rw, rh) = (fmt.width, fmt.height);
         let kind = if pix == Pix::Mjpg { RawKind::Mjpg } else { RawKind::Yuyv(rw, rh) };
+        let hub_keep = hub.clone();
         let thread = std::thread::Builder::new().name("capture".into()).spawn(move || {
             let mut stream = match Stream::with_buffers(&dev, Type::VideoCapture, 4) {
                 Ok(s) => s,
@@ -185,7 +274,63 @@ impl CameraSource {
                 bail!("camera {path} produced no frame within 8 s");
             }
         }
-        Ok(CameraSource { shared, stop, seen: 0, width: fmt.width, height: fmt.height, pix, start: Instant::now(), thread: Some(thread), description })
+        Ok(CameraSource {
+            shared,
+            stop,
+            seen: 0,
+            width: fmt.width,
+            height: fmt.height,
+            pix,
+            start: Instant::now(),
+            thread: Some(thread),
+            description,
+            path: path.to_string(),
+            asked: (width, height, format.to_string()),
+            hub: hub_keep,
+            max_mode,
+            last_raw: None,
+            hires: None,
+        })
+    }
+
+    fn stop_stream(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+
+    /// Stop the stream and start it again in another mode, keeping the clock, path and settings.
+    /// A few tries: the device can be briefly busy right after the old stream closed.
+    fn restart(&mut self, w: u32, h: u32, format: &str, hub: Option<Arc<Hub>>) -> Result<()> {
+        self.stop_stream();
+        let mut last = None;
+        for i in 0..4u64 {
+            match CameraSource::open(&self.path, w, h, format, hub.clone()) {
+                Ok(mut n) => {
+                    std::mem::swap(&mut self.shared, &mut n.shared);
+                    std::mem::swap(&mut self.stop, &mut n.stop);
+                    std::mem::swap(&mut self.thread, &mut n.thread);
+                    self.width = n.width;
+                    self.height = n.height;
+                    self.pix = n.pix;
+                    self.seen = 0;
+                    return Ok(());
+                }
+                Err(e) => {
+                    last = Some(e);
+                    std::thread::sleep(Duration::from_millis(250 * (i + 1)));
+                }
+            }
+        }
+        Err(last.unwrap())
+    }
+
+    /// Put back the control values in `before` that the restart changed.
+    fn put_back(&self, before: &[super::controls::CtrlValue]) -> Vec<String> {
+        let Ok(cam) = super::controls::Cam::open(&self.path) else { return vec!["camera controls: cannot open them to put them back".into()] };
+        let name = |id: u32| cam.descriptions().iter().find(|d| d.id == id).map_or(format!("{id:#x}"), |d| d.name.to_lowercase().replace(' ', "_").replace(',', ""));
+        cam.restore_changed(before).into_iter().map(|(id, from, to)| format!("{} {from} -> {to}", name(id))).collect()
     }
 
     fn decode(&self, buf: &[u8]) -> Result<RgbImage> {
@@ -216,10 +361,56 @@ impl FrameSource for CameraSource {
             };
             let Some(buf) = buf else { continue };
             match self.decode(&buf) {
-                Ok(img) => return Ok(Some(Frame { img, t: self.start.elapsed().as_secs_f64(), label: "camera".into() })),
+                Ok(img) => {
+                    if self.hub.is_some() && self.hires.is_none() {
+                        let kind = if self.pix == Pix::Mjpg { RawKind::Mjpg } else { RawKind::Yuyv(self.width, self.height) };
+                        self.last_raw = Some((kind, buf));
+                    }
+                    return Ok(Some(Frame { img, t: self.start.elapsed().as_secs_f64(), label: "camera".into() }));
+                }
                 Err(e) => eprintln!("mtgcat: skipping bad frame: {e}"),
             }
         }
+    }
+
+    fn hires_mode(&self) -> Option<(u32, u32)> {
+        let (w, h, _) = self.max_mode?;
+        ((w as u64) * (h as u64) > (self.width as u64) * (self.height as u64) && self.hires.is_none()).then_some((w, h))
+    }
+
+    /// Stop the stream and start it in the largest mode (no preview frames from it: the preview
+    /// keeps showing the last normal frame), then put back the controls the restart changed (this
+    /// camera turns autofocus off and moves the lens to its far end when a stream starts). On
+    /// failure the normal mode is started again.
+    fn hires_begin(&mut self) -> Result<Option<HiresSwitch>> {
+        if self.hires_mode().is_none() {
+            return Ok(None);
+        }
+        let (w, h, f) = self.max_mode.unwrap();
+        let t0 = Instant::now();
+        let before = super::controls::Cam::open(&self.path).map(|c| c.snapshot()).unwrap_or_default();
+        let freezer = Freezer::start(self.hub.clone(), self.last_raw.clone());
+        if let Err(e) = self.restart(w, h, f, None) {
+            let (aw, ah, af) = self.asked.clone();
+            self.restart(aw, ah, &af, self.hub.clone())?;
+            drop(freezer);
+            self.put_back(&before);
+            return Err(e.context(format!("hi-res mode {w}x{h} {f}")));
+        }
+        let notes = self.put_back(&before);
+        self.hires = Some((before, freezer));
+        Ok(Some(HiresSwitch { width: self.width, height: self.height, settle: HIRES_SETTLE, switch: t0.elapsed(), notes }))
+    }
+
+    fn hires_end(&mut self) -> Result<HiresSwitch> {
+        let Some((before, mut freezer)) = self.hires.take() else { return Ok(HiresSwitch::default()) };
+        let t0 = Instant::now();
+        let (aw, ah, af) = self.asked.clone();
+        let r = self.restart(aw, ah, &af, self.hub.clone());
+        freezer.stop();
+        r?;
+        let notes = self.put_back(&before);
+        Ok(HiresSwitch { width: self.width, height: self.height, settle: Duration::ZERO, switch: t0.elapsed(), notes })
     }
 }
 
@@ -249,4 +440,23 @@ pub fn list_devices() -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(v: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {
+        v.iter().map(|(f, w, h)| (f.to_string(), *w, *h)).collect()
+    }
+
+    #[test]
+    fn largest_mode_is_found_not_assumed() {
+        // what the C920 lists: YUYV up to 2304x1536, MJPG up to 1920x1080
+        let c920 = m(&[("YUYV", 640, 480), ("YUYV", 1920, 1080), ("YUYV", 2304, 1296), ("YUYV", 2304, 1536), ("MJPG", 640, 480), ("MJPG", 1920, 1080), ("H264", 4096, 2160)]);
+        assert_eq!(pick_max_mode(&c920), Some((2304, 1536, "yuyv")), "formats mtgcat cannot read are skipped");
+        assert_eq!(pick_max_mode(&m(&[("YUYV", 1280, 720), ("MJPG", 1280, 720)])), Some((1280, 720, "mjpg")), "same size: MJPG (faster)");
+        assert_eq!(pick_max_mode(&m(&[("H264", 1920, 1080)])), None);
+        assert_eq!(pick_max_mode(&[]), None);
+    }
 }

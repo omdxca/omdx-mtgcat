@@ -107,13 +107,16 @@ pub struct Overlay {
     /// "Unique: N" in the top-right corner: distinct cards printed this run. None = hidden
     /// (`--no-count-preview`).
     pub unique_count: Option<usize>,
+    /// A short note at the bottom of the status panel, e.g. "hi-res still 2304x1536..." while
+    /// `--hires-still` takes one.
+    pub notice: Option<String>,
     /// When the pipeline last updated this (the encoder drops the outline when stale).
     pub updated: Instant,
 }
 
 impl Default for Overlay {
     fn default() -> Self {
-        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, price: None, guess_set: String::new(), printed_set: String::new(), cards: Vec::new(), unique_count: None, updated: Instant::now() }
+        Overlay { quad: None, state: PState::Searching, reason: String::new(), rot180: false, guess: None, last_printed: None, focus: None, price: None, guess_set: String::new(), printed_set: String::new(), cards: Vec::new(), unique_count: None, notice: None, updated: Instant::now() }
     }
 }
 
@@ -344,6 +347,9 @@ pub fn draw_overlay(img: &mut RgbImage, ov: &Overlay, scale: f32) {
     if let Some(f) = &ov.focus {
         lines.push((fit(f, max_chars), Rgb([140, 200, 255])));
     }
+    if let Some(n) = &ov.notice {
+        lines.push((fit(n, max_chars), Rgb([255, 240, 90])));
+    }
     draw_status_panel(img, &lines, ts);
     // Labels above the cards (name, then the price on its own line), in smaller letters when the
     // name is wider than the card.
@@ -517,6 +523,17 @@ mod tests {
         assert_eq!(fit("abc", 5), "abc");
         let ov = Overlay { quad: Some([(-5000.0, -5000.0), (9000.0, 0.0), (9000.0, 9000.0), (0.0, 9000.0)]), ..Default::default() };
         draw_overlay(&mut img, &ov, 1.0);
+    }
+
+    #[test]
+    fn notice_line_is_drawn_under_the_panel() {
+        let mut a = RgbImage::from_pixel(960, 540, Rgb([0, 0, 0]));
+        let mut b = a.clone();
+        draw_overlay(&mut a, &Overlay::default(), 1.0);
+        draw_overlay(&mut b, &Overlay { notice: Some("hi-res still 2304x1536...".into()), ..Default::default() }, 1.0);
+        let yellow = |img: &RgbImage| img.pixels().filter(|p| p.0 == [255, 240, 90]).count();
+        assert_eq!(yellow(&a), 0);
+        assert!(yellow(&b) > 100, "notice text drawn in yellow");
     }
 
     #[test]

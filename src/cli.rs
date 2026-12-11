@@ -362,6 +362,15 @@ pub struct RunArgs {
     /// printing marks such as promo stamps); report every candidate printing instead
     #[arg(long)]
     pub no_settle_set: bool,
+    /// With --set (camera, one card): when a card's set stays ambiguous, take a few frames in the
+    /// camera's largest mode (2304x1536 YUYV on the C920; about 3 s, the preview holds its last
+    /// frame meanwhile) and read the collector line there; once per card, then back to --size.
+    /// auto (default): when the camera has a mode bigger than --size; off: never
+    #[arg(long, default_value = "auto", value_parser = ["auto", "off"], value_name = "auto|off")]
+    pub hires_still: String,
+    /// --hires-still: how long the set must stay ambiguous before a still is taken
+    #[arg(long, default_value_t = 1.0, value_name = "SECS")]
+    pub hires_still_after: f64,
     /// Also look up the card's price on Scryfall (live API, cached 24 h) and print it on its own line
     /// after the name: `$1.23 (foil $4.56)` for a known printing (with --set), else the spread over all
     /// printings, `$0.25-$14.99 across 23 prints`. json, jsonl and yaml get a `price` object in the card's item (csv: the price columns, html: the cell)
@@ -554,6 +563,15 @@ mod tests {
         assert_eq!(run(&["--format", "jsonl"]).resolve_format().unwrap().0, Format::Jsonl);
         assert!(run(&["--json", "--format", "jsonl"]).resolve_format().is_err());
         assert!(run(&["--format", "xml"]).resolve_format().unwrap_err().contains("txt, json, jsonl, yaml, html or csv"));
+    }
+
+    #[test]
+    fn hires_still_defaults_to_auto_and_can_be_turned_off() {
+        let a = run(&[]);
+        assert_eq!((a.hires_still.as_str(), a.hires_still_after), ("auto", 1.0));
+        let a = run(&["--hires-still", "off", "--hires-still-after", "2.5"]);
+        assert_eq!((a.hires_still.as_str(), a.hires_still_after), ("off", 2.5));
+        assert!(<Cli as clap::Parser>::try_parse_from(["mtgcat", "--hires-still", "maybe"]).is_err());
     }
 
     #[test]

@@ -94,10 +94,60 @@ impl Cam {
         }
     }
 
+    /// Set a control without remembering it for the exit-time restore (putting back a value the
+    /// driver changed on a stream restart, `--hires-still`).
+    pub fn set_untracked(&self, id: u32, val: i64) -> Result<()> {
+        let d = self.desc(id).ok_or_else(|| anyhow!("{} has no control {id:#x}", self.path))?;
+        let value = if d.typ == Type::Boolean { Value::Boolean(val != 0) } else { Value::Integer(clamp_to(d, val)) };
+        self.dev.set_control(Control { id, value }).map_err(|e| anyhow!("setting {} to {val}: {e}", d.name))
+    }
+
+    /// Current value of every control a user can set (integer, boolean, menu; not read-only,
+    /// inactive or disabled), for putting them back after a stream restart.
+    pub fn snapshot(&self) -> Vec<CtrlValue> {
+        self.descs
+            .iter()
+            .filter(|d| matches!(d.typ, Type::Integer | Type::Boolean | Type::Menu | Type::IntegerMenu))
+            .filter(|d| !d.flags.intersects(Flags::READ_ONLY | Flags::INACTIVE | Flags::DISABLED | Flags::GRABBED | Flags::VOLATILE))
+            .filter_map(|d| self.get(d.id).map(|v| CtrlValue { id: d.id, value: v, mode: d.typ != Type::Integer }))
+            .collect()
+    }
+
+    /// Put back the values in `before` that differ now. Returns the (id, from, to) changes made.
+    pub fn restore_changed(&self, before: &[CtrlValue]) -> Vec<(u32, i64, i64)> {
+        let now: Vec<CtrlValue> = before.iter().filter_map(|c| self.get(c.id).map(|v| CtrlValue { value: v, ..*c })).collect();
+        let mut done = Vec::new();
+        for (id, v) in restore_plan(before, &now) {
+            let cur = now.iter().find(|c| c.id == id).map_or(v, |c| c.value);
+            if self.set_untracked(id, v).is_ok() {
+                done.push((id, cur, v));
+            }
+        }
+        done
+    }
+
     /// Focus range of the camera, if it has manual focus: (min, max, step).
     pub fn focus_range(&self) -> Option<(i64, i64, i64)> {
         self.desc(CID_FOCUS_ABSOLUTE).map(|d| (d.minimum, d.maximum, d.step.max(1) as i64))
     }
+}
+
+/// One control's value in a [`Cam::snapshot`]. `mode`: a switch or menu (auto focus, auto
+/// exposure, ...), put back before the plain numbers so a manual value is not refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CtrlValue {
+    pub id: u32,
+    pub value: i64,
+    pub mode: bool,
+}
+
+/// What to set to get from `now` back to `before`: the controls whose value differs, switches and
+/// menus first (focus_automatic_continuous before focus_absolute), then in snapshot order.
+pub fn restore_plan(before: &[CtrlValue], now: &[CtrlValue]) -> Vec<(u32, i64)> {
+    let differs = |c: &&CtrlValue| now.iter().find(|n| n.id == c.id).map_or(true, |n| n.value != c.value);
+    let modes = before.iter().filter(|c| c.mode).filter(differs);
+    let values = before.iter().filter(|c| !c.mode).filter(differs);
+    modes.chain(values).map(|c| (c.id, c.value)).collect()
 }
 
 fn clamp_to(d: &Description, v: i64) -> i64 {
@@ -256,6 +306,19 @@ mod tests {
         assert_eq!(clamp_to(&d, -20), 0);
         assert_eq!(clamp_to(&d, 999), 250);
         assert_eq!(clamp_to(&desc(3, 2047, 1), 1), 3);
+    }
+
+    #[test]
+    fn restore_plan_puts_back_changed_values_switches_first() {
+        let c = |id, value, mode| CtrlValue { id, value, mode };
+        // what the C920 does on a stream restart: autofocus off, lens to the far end
+        let before = [c(CID_FOCUS_ABSOLUTE, 135, false), c(CID_FOCUS_AUTO, 0, true), c(0x009a_090d, 120, false), c(CID_EXPOSURE_AUTO, 3, true)];
+        let now = [c(CID_FOCUS_ABSOLUTE, 0, false), c(CID_FOCUS_AUTO, 0, true), c(0x009a_090d, 120, false), c(CID_EXPOSURE_AUTO, 3, true)];
+        assert_eq!(restore_plan(&before, &now), vec![(CID_FOCUS_ABSOLUTE, 135)], "only what changed");
+        let now2 = [c(CID_FOCUS_ABSOLUTE, 0, false), c(CID_FOCUS_AUTO, 1, true), c(0x009a_090d, 100, false), c(CID_EXPOSURE_AUTO, 1, true)];
+        assert_eq!(restore_plan(&before, &now2), vec![(CID_FOCUS_AUTO, 0), (CID_EXPOSURE_AUTO, 3), (CID_FOCUS_ABSOLUTE, 135), (0x009a_090d, 120)], "switches before values");
+        assert!(restore_plan(&before, &before).is_empty());
+        assert_eq!(restore_plan(&before[..1], &[]), vec![(CID_FOCUS_ABSOLUTE, 135)], "unreadable now: set it");
     }
 
     #[test]

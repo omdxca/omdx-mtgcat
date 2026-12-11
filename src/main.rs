@@ -8,6 +8,7 @@ mod catalog;
 mod cli;
 mod output;
 mod focus;
+mod hires;
 mod format;
 mod link;
 mod pipeline;

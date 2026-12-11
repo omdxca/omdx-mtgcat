@@ -317,3 +317,390 @@
     price_source: snapshot
     snapshot_date: "2026-12-09"
   ts: 1796872962.467
+- event: card
+  name: Static Orb
+  oracle_id: "0004ebd0-dfd6-4276-b4a6-de0003e94237"
+  score: 0.945
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 146
+  runner_up: 8
+  set: tmp
+  collector_number: "310"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/tmp/310/static-orb"
+  orient: upright
+  session: 1
+  track: 1
+  bbox:
+  - 626
+  - 254
+  - 1173
+  - 926
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_022126/001-1-static-orb-tmp-310.jpg"
+  price:
+    scope: print
+    set: tmp
+    collector_number: "310"
+    usd: 9.92
+    eur: 5.97
+    tix: 1.43
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796883691.024
+- event: card
+  name: Static Orb
+  oracle_id: "0004ebd0-dfd6-4276-b4a6-de0003e94237"
+  score: 0.78
+  ocr_conf: 0.0
+  votes: 3
+  reader: image
+  method: image
+  inliers: 41
+  runner_up: 9
+  set: mb2
+  collector_number: "234"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/mb2/234/static-orb"
+  orient: upright
+  session: 18
+  track: 2
+  bbox:
+  - 591
+  - 153
+  - 1263
+  - 906
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_022126/002-2-static-orb-mb2-234.jpg"
+  price:
+    scope: print
+    set: mb2
+    collector_number: "234"
+    usd: 3.24
+    usd_foil: 10.95
+    eur: 4.58
+    eur_foil: 11.71
+    tix: 1.69
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796883789.422
+- event: card
+  name: Winter Orb
+  oracle_id: "1dcbd583-3388-4b34-a7cd-131648aa6abd"
+  score: 0.961
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 153
+  runner_up: 6
+  set: "3ed"
+  collector_number: "280"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/3ed/280/winter-orb"
+  orient: upright
+  session: 2
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_022616/001-2-winter-orb-3ed-280.jpg"
+  price:
+    scope: print
+    set: "3ed"
+    collector_number: "280"
+    usd: 19.6
+    eur: 16.23
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796883983.444
+- event: card
+  name: Pearl Medallion
+  oracle_id: "19015380-1332-4960-8cc6-0732009525a2"
+  score: 0.88
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 117
+  runner_up: 14
+  set: mh3
+  collector_number: "294"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/mh3/294/pearl-medallion"
+  orient: upright
+  session: 3
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_022616/002-3-pearl-medallion-mh3-294.jpg"
+  price:
+    scope: print
+    set: mh3
+    collector_number: "294"
+    usd: 9.78
+    usd_foil: 11.3
+    eur: 5.67
+    eur_foil: 7.18
+    tix: 0.02
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796884020.897
+- event: card
+  name: Pearl Medallion
+  oracle_id: "19015380-1332-4960-8cc6-0732009525a2"
+  score: 0.908
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 76
+  runner_up: 7
+  set: c14
+  collector_number: "260"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/c14/260/pearl-medallion"
+  orient: upright
+  session: 6
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_022616/003-6-pearl-medallion-c14-260.jpg"
+  price:
+    scope: print
+    set: c14
+    collector_number: "260"
+    usd: 10.59
+    eur: 6.73
+    tix: 0.19
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796884077.27
+- event: card
+  name: Karn Liberated
+  oracle_id: "0ca233f4-1b7f-4807-ab6e-2b1f5439b3db"
+  score: 0.908
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 109
+  runner_up: 10
+  set: plst
+  collector_number: NPH-1
+  set_exact: false
+  set_confidence: ambiguous
+  set_candidates:
+  - "plst #NPH-1"
+  - "nph #1"
+  - "mm2 #4"
+  - "2xm #1"
+  scryfall_uri: "https://scryfall.com/card/plst/NPH-1/karn-liberated"
+  orient: upright
+  session: 8
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_022616/004-8-karn-liberated-plst-nph-1.jpg"
+  price:
+    scope: all_prints
+    print_count: 10
+    priced_count: 8
+    usd_min: 3.37
+    usd_max: 128.26
+    usd_foil_min: 4.88
+    usd_foil_max: 575.0
+    eur_min: 3.02
+    eur_max: 41.45
+    eur_foil_min: 3.92
+    eur_foil_max: 426.79
+    tix_min: 0.04
+    tix_max: 1.69
+    prices:
+    - set: puma
+      collector_number: U2
+      id: "247689bc-b97c-4a2a-8854-1cde24a185b0"
+      usd_foil: 14.7
+      eur_foil: 14.08
+      tix: 1.69
+    - set: "2xm"
+      collector_number: "1"
+      id: "4b0c6662-4dde-40a2-97e0-0318478c0367"
+      usd: 3.53
+      usd_foil: 4.88
+      eur: 3.55
+      eur_foil: 5.44
+      tix: 0.53
+    - set: uma
+      collector_number: "5"
+      id: "69714257-2848-48e1-95cf-cdb6595215f0"
+      usd: 3.75
+      usd_foil: 5.94
+      eur: 3.02
+      eur_foil: 3.92
+      tix: 0.6
+    - set: j22
+      collector_number: "97"
+      id: "740dbebf-9e0b-4918-850b-8c1aa0b06c18"
+      usd: 3.4
+      eur: 3.19
+      tix: 0.04
+    - set: "2xm"
+      collector_number: "333"
+      id: "96d1a254-01a8-4590-8878-690c5bfb4a95"
+      usd: 10.7
+      usd_foil: 10.45
+      eur: 10.49
+      eur_foil: 13.4
+    - set: slp
+      collector_number: "36"
+      id: c4a7d70f-387d-40c5-bb3a-ba49a2b89855
+      usd: 128.26
+      usd_foil: 575.0
+      eur: 41.45
+      eur_foil: 426.79
+    - set: mm2
+      collector_number: "4"
+      id: cd1deda0-c99d-4570-a5dd-f51eb5d12570
+      usd: 3.52
+      usd_foil: 5.72
+      eur: 3.37
+      eur_foil: 5.12
+      tix: 0.27
+    - set: plst
+      collector_number: NPH-1
+      id: ea6ac3e4-b5dd-49e5-9bd6-8f39dd1080f7
+      usd: 3.37
+      eur: 3.54
+    - set: prm
+      collector_number: "82876"
+      id: f2e542a1-67e6-4641-8ee5-74022edd7899
+      tix: 0.86
+    - set: nph
+      collector_number: "1"
+      id: f9287151-95df-4f5a-b32a-4b0aea825452
+      usd: 5.18
+      usd_foil: 23.87
+      eur: 4.05
+      eur_foil: 20.61
+      tix: 0.18
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796884099.523
+- event: disagree
+  session: 7
+  image: Karn Liberated
+  text: Liberate
+  ts: 1796886430.808
+- event: card
+  name: Norritt
+  oracle_id: "4318c704-888f-4d85-b5f7-6d9abb14e60c"
+  score: 0.943
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 123
+  runner_up: 7
+  set: ice
+  collector_number: "155"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/ice/155/norritt"
+  orient: upright
+  session: 3
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_030739/001-3-norritt-ice-155.jpg"
+  price:
+    scope: print
+    set: ice
+    collector_number: "155"
+    usd: 0.19
+    eur: 0.32
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796886492.334
+- event: card
+  name: Callous Inspector
+  oracle_id: "5d950fd4-8956-4b1a-ab0f-ab31bcffce4e"
+  score: 0.855
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 83
+  runner_up: 12
+  set: tla
+  collector_number: "89"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/tla/89/callous-inspector"
+  orient: upright
+  session: 4
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_030739/002-4-callous-inspector-tla-89.jpg"
+  price:
+    scope: print
+    set: tla
+    collector_number: "89"
+    usd: 0.12
+    usd_foil: 0.26
+    eur: 0.07
+    eur_foil: 0.22
+    tix: 0.03
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796886501.698
+- event: card
+  name: Greedy Freebooter
+  oracle_id: d4a9d63a-5a8a-4f51-9e49-43d6dc3234b1
+  score: 0.805
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 128
+  runner_up: 25
+  set: lci
+  collector_number: "109"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/lci/109/greedy-freebooter"
+  orient: upright
+  session: 5
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_030739/003-5-greedy-freebooter-lci-109.jpg"
+  price:
+    scope: print
+    set: lci
+    collector_number: "109"
+    usd: 0.61
+    usd_foil: 0.92
+    eur: 0.65
+    eur_foil: 0.63
+    tix: 0.03
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796886510.486
+- event: card
+  name: Hymn to Tourach
+  oracle_id: "992d9a72-d34d-47d7-96fb-37f0efb515ef"
+  score: 0.946
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 129
+  runner_up: 7
+  set: fem
+  collector_number: "38c"
+  set_exact: true
+  set_confidence: exact
+  scryfall_uri: "https://scryfall.com/card/fem/38c/hymn-to-tourach"
+  orient: upright
+  session: 6
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-10_030739/004-6-hymn-to-tourach-fem-38c.jpg"
+  price:
+    scope: print
+    set: fem
+    collector_number: "38c"
+    usd: 0.53
+    eur: 1.28
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1796886534.502
+- event: disagree
+  session: 11
+  image: Hymn to Tourach
+  text: "Tourach's Gate"
+  ts: 1796886648.253

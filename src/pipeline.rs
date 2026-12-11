@@ -145,6 +145,8 @@ pub struct Pipeline<'a> {
     settler: Option<art::settle::Settler>,
     /// Per (card session, candidates): tries so far and the printing chosen.
     settled: HashMap<(u64, String), (u8, Option<(String, &'static str)>)>,
+    /// `--hires-still`: printing a hi-res still chose, per (card session, card name).
+    hires_settled: HashMap<(u64, String), String>,
 }
 
 
@@ -167,6 +169,10 @@ pub struct Stats {
     pub settle_calls: u64,
     pub settle_ms: f64,
     pub settled: u64,
+    /// `--hires-still`: stills taken, sets they settled, total pause of the normal stream (ms).
+    pub hires_stills: u64,
+    pub hires_settled: u64,
+    pub hires_ms: f64,
 }
 
 impl<'a> Pipeline<'a> {
@@ -221,7 +227,7 @@ impl<'a> Pipeline<'a> {
         if let Some(d) = &args.debug_dir {
             std::fs::create_dir_all(d)?;
         }
-        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default(), art, art_cfg, scans: None, shots: Default::default(), settler, settled: HashMap::new() })
+        Ok(Pipeline { catalog, args, conf, qcfg, dcfg: DetectConfig::default(), vlm, vlm_want: None, debug_n: 0, prev_quad: None, locate_n: 0, preview: None, focus: None, stats: Stats::default(), art, art_cfg, scans: None, shots: Default::default(), settler, settled: HashMap::new(), hires_settled: HashMap::new() })
     }
 
     fn orients(&self, mirrored: bool) -> [Orient; 2] {
@@ -392,6 +398,15 @@ impl<'a> Pipeline<'a> {
             let orient = att.orient;
             let Some(h) = att.art.as_mut().filter(|h| h.accepted) else { continue };
             let Some(si) = h.set.as_mut().filter(|s| s.set_confidence == "ambiguous" && s.set_candidates.len() > 1) else { continue };
+            // A hi-res still chose the printing for this card (only among these candidates).
+            if let Some(label) = self.hires_settled.get(&(session, h.id.name.clone())).filter(|l| si.set_candidates.contains(l)) {
+                let ix = self.art.as_ref().unwrap();
+                if let Some(c) = ix.cards.iter().find(|c| &c.print_label() == label) {
+                    apply_printing(si, c, HIRES_RESOLVED_BY);
+                    h.print = c.print_ref();
+                }
+                continue;
+            }
             // Still images (not --sequence) are each their own card, whatever the session number.
             let per_file = self.args.input.is_some() && !self.args.sequence;
             let key = (if per_file { self.stats.frames | 1 << 63 } else { session }, si.set_candidates.join("|"));
@@ -403,20 +418,7 @@ impl<'a> Pipeline<'a> {
                 entry.0 += 1;
                 let t0 = Instant::now();
                 let up = orient.apply(card);
-                let hires = frame.and_then(|(img, q)| {
-                    let side = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
-                    let hpx = (side(q[0], q[3]) + side(q[1], q[2])) / 2.0;
-                    let wpx = (side(q[0], q[1]) + side(q[3], q[2])) / 2.0;
-                    let hpx = hpx.max(wpx); // the outline may start on a long side
-                    if hpx < art::settle::min_card_px_for_ocr() {
-                        return None;
-                    }
-                    // padded so the collector band can look past an outline that is off at the bottom
-                    let pad = art::settle::COLLECTOR_PAD;
-                    let pq: Quad = [(-pad, -pad), (1.0 + pad, -pad), (1.0 + pad, 1.0 + pad), (-pad, 1.0 + pad)].map(|(u, v)| crate::vision::detect::card_point(q, u, v));
-                    let h = (hpx.min(1600.0) * (1.0 + 2.0 * pad)) as u32;
-                    crate::vision::warp::warp_card_sized(img, &pq, h * 630 / 880, h).map(|c| orient.apply(&c))
-                });
+                let hires = frame.and_then(|(img, q)| collector_card(img, q, orient));
                 if let (Some(d), Some(h), Some((_, q))) = (&self.args.debug_dir, &hires, frame) {
                     if self.args.verbose >= 2 {
                         eprintln!("mtgcat:   set check outline {:?} -> {}x{}", q.map(|p| (p.0.round() as i32, p.1.round() as i32)), h.width(), h.height());
@@ -440,15 +442,62 @@ impl<'a> Pipeline<'a> {
             if let Some((label, by)) = entry.1.clone() {
                 let ix = self.art.as_ref().unwrap();
                 if let Some(c) = ix.cards.iter().find(|c| c.print_label() == label) {
-                    si.set = c.set.clone();
-                    si.collector_number = c.collector_number.clone();
-                    si.set_exact = true;
-                    si.set_confidence = "exact";
-                    si.set_resolved_by = Some(by);
+                    apply_printing(si, c, by);
                     h.print = c.print_ref();
                 }
             }
         }
+    }
+
+    /// `--hires-still` can work: picture matching with settling on (--set, not --no-settle-set).
+    pub fn can_settle(&self) -> bool {
+        self.settler.is_some()
+    }
+
+    /// `--hires-still`: one frame of the hi-res still. Finds the card (a full search; the outline
+    /// in the normal frames is in other pixels and field of view), checks the picture still names
+    /// `name`, and settles `cands` from it. Returns the card height in pixels (None: no card found)
+    /// and the printing chosen.
+    pub fn hires_read(&mut self, img: &RgbImage, name: &str, cands: &[String]) -> (Option<f32>, Option<String>) {
+        let Some(q) = detect::detect(img, &self.dcfg, None).map(|d| d.quad) else { return (None, None) };
+        let Some(card) = warp::warp_card(img, &q) else { return (None, None) };
+        let px = card_height_px(&q);
+        let Some(att) = self.read_art(&card) else { return (Some(px), None) };
+        let same = att.art.as_ref().is_some_and(|h| h.accepted && h.id.name == name);
+        if self.args.verbose >= 1 {
+            eprintln!("mtgcat:   hi-res frame {}x{}: card {px:.0} px tall, picture {}", img.width(), img.height(), att.art.as_ref().map_or("-".to_string(), |h| format!("{} ({} inliers{})", h.id.name, h.inliers, if h.accepted { "" } else { ", not accepted" })));
+        }
+        if !same {
+            return (Some(px), None);
+        }
+        let t0 = Instant::now();
+        let up = att.orient.apply(&card);
+        let big = collector_card(img, &q, att.orient);
+        if let (Some(d), Some(b), true) = (&self.args.debug_dir, &big, self.args.verbose >= 2) {
+            let _ = b.save(d.join(format!("{:05}-hires-settle-card.png", self.debug_n + 1)));
+        }
+        let ix = self.art.as_ref().unwrap();
+        let got = self.settler.as_mut().and_then(|s| s.settle(cands, &ix.cards, &up, big.as_ref()));
+        let got = got.map(|g| g.label).filter(|l| ix.labels.contains(l) && cands.contains(l));
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.stats.settle_calls += 1;
+        self.stats.settle_ms += ms;
+        if self.args.verbose >= 1 {
+            eprintln!("mtgcat:   hi-res set check {} -> {} ({ms:.0} ms{})", cands.join(", "), got.as_deref().unwrap_or("still ambiguous"), if big.is_some() { ", collector line read" } else { ", card below the collector-line size" });
+        }
+        (Some(px), got)
+    }
+
+    /// `--hires-still` chose `label` for card `name` in `session`: later reads of it get that
+    /// printing. Returns its set info (for the preview and the `set` event).
+    pub fn hires_apply(&mut self, session: u64, name: &str, label: &str, cands: &[String]) -> Option<art::SetInfo> {
+        self.stats.hires_settled += 1;
+        self.hires_settled.insert((session, name.to_string()), label.to_string());
+        let ix = self.art.as_ref()?;
+        let c = ix.cards.iter().find(|c| c.print_label() == label)?;
+        let mut si = art::SetInfo { set: String::new(), collector_number: String::new(), set_exact: false, set_confidence: "ambiguous", set_candidates: cands.to_vec(), set_resolved_by: None };
+        apply_printing(&mut si, c, HIRES_RESOLVED_BY);
+        Some(si)
     }
 
     /// One read with the chosen --method. `crosscheck` (--method both, after the
@@ -578,6 +627,39 @@ impl<'a> Pipeline<'a> {
         self.prev_quad = q;
         q
     }
+}
+
+/// `set_resolved_by` for a set a `--hires-still` settled (read from the collector line there).
+pub const HIRES_RESOLVED_BY: &str = "collector_line_hires";
+
+fn apply_printing(si: &mut art::SetInfo, c: &art::index::ArtCard, by: &'static str) {
+    si.set = c.set.clone();
+    si.collector_number = c.collector_number.clone();
+    si.set_exact = true;
+    si.set_confidence = "exact";
+    si.set_resolved_by = Some(by);
+}
+
+/// Card height in pixels from its outline (the longer side: the outline may start on a long side).
+pub(crate) fn card_height_px(q: &Quad) -> f32 {
+    let side = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    let hpx = (side(q[0], q[3]) + side(q[1], q[2])) / 2.0;
+    let wpx = (side(q[0], q[1]) + side(q[3], q[2])) / 2.0;
+    hpx.max(wpx)
+}
+
+/// The card at its size in the frame, padded past the outline, for the collector line; None when it
+/// is below the collector-line size (`art::settle::min_card_px_for_ocr`).
+pub(crate) fn collector_card(img: &RgbImage, q: &Quad, orient: Orient) -> Option<RgbImage> {
+    let hpx = card_height_px(q);
+    if hpx < art::settle::min_card_px_for_ocr() {
+        return None;
+    }
+    // padded so the collector band can look past an outline that is off at the bottom
+    let pad = art::settle::COLLECTOR_PAD;
+    let pq: Quad = [(-pad, -pad), (1.0 + pad, -pad), (1.0 + pad, 1.0 + pad), (-pad, 1.0 + pad)].map(|(u, v)| crate::vision::detect::card_point(q, u, v));
+    let h = (hpx.min(1600.0) * (1.0 + 2.0 * pad)) as u32;
+    crate::vision::warp::warp_card_sized(img, &pq, h * 630 / 880, h).map(|c| orient.apply(&c))
 }
 
 pub(crate) fn whole_is_card(img: &RgbImage) -> bool {
@@ -795,6 +877,90 @@ pub(crate) fn suppressed(unique: Option<&mut Unique>, rec: &Record, previous: Op
     false
 }
 
+/// Most frames of one hi-res still read (it stops at the first that settles the set).
+pub const HIRES_FRAMES: u32 = 3;
+/// Longest time spent reading hi-res frames (after the settle time), seconds.
+pub const HIRES_MAX_SECS: f64 = 3.0;
+
+/// How long a hi-res still paused the normal stream, in parts (ms).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HiresTiming {
+    pub to_hires: f64,
+    pub reading: f64,
+    pub back: f64,
+    pub total: f64,
+}
+
+/// `--hires-still`: switch `src` to its largest mode, read up to [`HIRES_FRAMES`] frames after the
+/// settle time and settle `cands` for card `name` from them, then switch back. `notice` shows a
+/// note on the preview (None clears it). Ok(None): the source has no larger mode.
+pub fn hires_still(p: &mut Pipeline, src: &mut dyn FrameSource, name: &str, cands: &[String], notice: &mut dyn FnMut(Option<String>)) -> Result<Option<(crate::hires::Outcome, HiresTiming)>> {
+    let Some((w, h)) = src.hires_mode() else { return Ok(None) };
+    let t0 = Instant::now();
+    notice(Some(format!("hi-res still {w}x{h}...")));
+    let sw = match src.hires_begin() {
+        Ok(Some(sw)) => sw,
+        Ok(None) => {
+            notice(None);
+            return Ok(None);
+        }
+        Err(e) => {
+            notice(None);
+            return Err(e);
+        }
+    };
+    let began = Instant::now();
+    let mut tm = HiresTiming { to_hires: sw.switch.as_secs_f64() * 1000.0, ..Default::default() };
+    if p.args.verbose >= 1 {
+        eprintln!("mtgcat: hi-res still: {}x{} in {:.0} ms{}", sw.width, sw.height, tm.to_hires, if sw.notes.is_empty() { String::new() } else { format!("; put back {}", sw.notes.join(", ")) });
+    }
+    let mut o = crate::hires::Outcome::default();
+    let mut got = None;
+    let read_from = began + sw.settle;
+    let deadline = read_from + Duration::from_secs_f64(HIRES_MAX_SECS);
+    let mut err = None;
+    while o.frames < HIRES_FRAMES && Instant::now() < deadline && !crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
+        let fr = match src.next_frame() {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        };
+        if Instant::now() < read_from {
+            continue;
+        }
+        o.frames += 1;
+        let (px, label) = p.hires_read(&fr.img, name, cands);
+        if let Some(px) = px {
+            o.with_card += 1;
+            o.card_px = o.card_px.max(px);
+        }
+        if label.is_some() {
+            got = label;
+            break;
+        }
+    }
+    let t_back = Instant::now();
+    let back = src.hires_end();
+    notice(None);
+    let back = back?;
+    if let Some(e) = err {
+        return Err(e);
+    }
+    tm.back = t_back.elapsed().as_secs_f64() * 1000.0;
+    tm.reading = (t_back - began).as_secs_f64() * 1000.0;
+    tm.total = t0.elapsed().as_secs_f64() * 1000.0;
+    if p.args.verbose >= 1 && !back.notes.is_empty() {
+        eprintln!("mtgcat: hi-res still: back to the normal mode, put back {}", back.notes.join(", "));
+    }
+    o.label = got;
+    p.stats.hires_stills += 1;
+    p.stats.hires_ms += tm.total;
+    Ok(Some((o, tm)))
+}
+
 pub fn run(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live: bool, unique: Option<&mut Unique>) -> Result<i32> {
     let mut prices = (p.args.price || preview_prices(p)).then(|| PriceCtx::new(&p.args));
     let r = if p.args.multi_mode() { crate::multi::run_loop(p, src, out, live, &mut prices, unique) } else { run_loop(p, src, out, live, &mut prices, unique) };
@@ -832,6 +998,18 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
     let mut pic_sets: std::collections::HashMap<String, String> = Default::default();
     let mut focus_roi: Option<Quad> = None;
     let mut focus_last: Option<Quad> = None;
+    // --hires-still: on for the camera (and --sequence replays) with set settling, when the source
+    // has a bigger mode. `hires_due`: (session, card name, candidates) to take a still for.
+    let mut hires_on = a.hires_still == "auto" && (live || a.sequence) && p.can_settle() && src.hires_mode().is_some();
+    let mut hires_policy = crate::hires::Policy::new(crate::hires::PolicyConfig { after: a.hires_still_after.max(0.0), ..Default::default() });
+    let mut hires_due: Option<(u64, String, Vec<String>)> = None;
+    // After a still the lens is moving back for a moment: the focus search ignores those frames.
+    let mut focus_hold: Option<Instant> = None;
+    let mut last_t = 0.0f64;
+    if hires_on && a.verbose >= 1 {
+        let (w, h) = src.hires_mode().unwrap();
+        eprintln!("mtgcat: --hires-still auto: a set still ambiguous after {:.1}s gets a {w}x{h} still", a.hires_still_after);
+    }
     let hub = p.preview.clone();
     let show_prices = preview_prices(p);
     let mut ov = Overlay::default();
@@ -842,6 +1020,65 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
         }
     };
     loop {
+        if let Some((session, name, cands)) = hires_due.take() {
+            let r = {
+                let mut note = |n: Option<String>| {
+                    ov.notice = n;
+                    push(&mut ov);
+                };
+                hires_still(p, src, &name, &cands, &mut note)
+            };
+            match r {
+                Ok(Some((o, tm))) => {
+                    hires_policy.done(last_t + tm.total / 1000.0, session, &name, o.label.is_some());
+                    focus_hold = Some(Instant::now() + Duration::from_millis(600));
+                    if !a.quiet {
+                        eprintln!(
+                            "mtgcat: hi-res still for {name}: {} ({} of {} frames with the card, {:.0} px tall; stream paused {:.1} s: {:.0} ms switch, {:.0} ms reading, {:.0} ms back)",
+                            o.label.as_deref().map_or("set still ambiguous".to_string(), |l| format!("set {l}")),
+                            o.with_card,
+                            o.frames,
+                            o.card_px,
+                            tm.total / 1000.0,
+                            tm.to_hires,
+                            tm.reading,
+                            tm.back
+                        );
+                    }
+                    if let Some(label) = &o.label {
+                        if let Some(si) = p.hires_apply(session, &name, label, &cands) {
+                            let tag = crate::preview::overlay::set_tag(Some(&si));
+                            pic_sets.insert(name.clone(), tag.clone());
+                            if session == stream.tracker.session {
+                                if ov.guess.as_ref().is_some_and(|(n, _)| *n == name) {
+                                    ov.guess_set = tag.clone();
+                                }
+                                // Already printed with the ambiguous set: say which printing it is.
+                                if stream.voter.emitted() == Some(name.as_str()) {
+                                    if ov.last_printed.as_deref() == Some(name.as_str()) {
+                                        ov.printed_set = tag.clone();
+                                    }
+                                    let q = crate::link::search_query(&name, &si.set, &si.collector_number);
+                                    if !a.quiet {
+                                        eprintln!("mtgcat: {name}: printing {} #{} ({q})", si.set, si.collector_number);
+                                    }
+                                    if let serde_json::Value::Object(m) = serde_json::json!({"event": "set", "session": session, "name": name, "set": si.set, "collector_number": si.collector_number, "set_exact": true, "set_confidence": "exact", "set_candidates": si.set_candidates, "set_resolved_by": HIRES_RESOLVED_BY, "scryfall": q, "scryfall_url": crate::link::card_url(&si.set, &si.collector_number), "ts": (now_ts() * 1000.0).round() / 1000.0}) {
+                                        out.emit_event(m)?;
+                                    }
+                                }
+                            }
+                            push(&mut ov);
+                        }
+                    }
+                }
+                Ok(None) => hires_on = false,
+                Err(e) => {
+                    // The normal stream is back (or the error says it is not, and the next frame fails).
+                    eprintln!("mtgcat: hi-res still failed: {e:#}; --hires-still is off for the rest of this run");
+                    hires_on = false;
+                }
+            }
+        }
         if a.timeout > 0.0 && started.elapsed().as_secs_f64() > a.timeout {
             if !a.quiet {
                 eprintln!(
@@ -855,6 +1092,7 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             return Ok(5);
         }
         let Some(Frame { img, t, label }) = src.next_frame()? else { break };
+        last_t = t;
         if let Some(pc) = prices.as_mut() {
             for (session, name, text) in pc.poll(out)? {
                 if session == stream.tracker.session && show_prices {
@@ -931,7 +1169,8 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
                 None => Some(warp::crop_frac(&img, (0.3, 0.3, 0.7, 0.7))),
             };
             let sharp = strip.map(|s| quality::measure(&s).sharpness as f64).unwrap_or(0.0);
-            for l in f.on_frame(t, Some(sharp), new_session, cur_roi.is_some()) {
+            let held = focus_hold.is_some_and(|h| Instant::now() < h);
+            for l in if held { Vec::new() } else { f.on_frame(t, Some(sharp), new_session, cur_roi.is_some()) } {
                 if !a.quiet {
                     eprintln!("mtgcat: {l}");
                 }
@@ -1001,6 +1240,16 @@ fn run_loop(p: &mut Pipeline, src: &mut dyn FrameSource, out: &mut Output, live:
             }
             let mut got = p.read_any(&card, crosscheck);
             p.settle_sets(&mut got, &card, quad.as_ref().map(|q| (&img, q)), tag);
+            if hires_on && matches!(track, Track::Same) {
+                // A picture match this read: is its set (still) ambiguous?
+                let pic = got.iter().filter_map(|g| g.art.as_ref()).find(|h| h.accepted);
+                if let Some(h) = pic {
+                    let amb = h.set.as_ref().filter(|s| s.set_confidence == "ambiguous" && s.set_candidates.len() > 1);
+                    if hires_policy.observe(t, tag, amb.map(|_| h.id.name.as_str())) {
+                        hires_due = Some((tag, h.id.name.clone(), amb.unwrap().set_candidates.clone()));
+                    }
+                }
+            }
             p.debug_save(&card, got.first());
             if p.scans.is_some() {
                 if let Some(q) = &quad {
@@ -1151,6 +1400,7 @@ pub fn summary(p: &Pipeline, elapsed: Duration) -> String {
     let s = &p.stats;
     let pics = if s.art_calls > 0 { format!(" | picture matches {} (avg {:.0} ms)", s.art_calls, s.art_ms / s.art_calls as f64) } else { String::new() };
     let pics = if s.settle_calls > 0 { format!("{pics} | set checks {} (settled {}, avg {:.0} ms)", s.settle_calls, s.settled, s.settle_ms / s.settle_calls as f64) } else { pics };
+    let pics = if s.hires_stills > 0 { format!("{pics} | hi-res stills {} (settled {}, avg pause {:.1} s)", s.hires_stills, s.hires_settled, s.hires_ms / s.hires_stills as f64 / 1000.0) } else { pics };
     let dis = if s.disagreements > 0 { format!(" | disagreements {}", s.disagreements) } else { String::new() };
     format!(
         "frames {} | with card {} | gated {} | OCR calls {} (avg {} ms) | VLM calls {} (avg {} ms){pics} | confident reads {} | printed {} | corrected {}{dis} | {:.1}s",
