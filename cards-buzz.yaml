@@ -1,0 +1,188 @@
+- event: card
+  name: Winter Orb
+  oracle_id: "1dcbd583-3388-4b34-a7cd-131648aa6abd"
+  score: 0.936
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 109
+  runner_up: 7
+  set: "3ed"
+  collector_number: "280"
+  set_exact: false
+  set_confidence: ambiguous
+  set_candidates:
+  - "3ed #280"
+  - "4ed #358"
+  - "30a #568"
+  - "sum #280"
+  - "fbb #280"
+  - "ced #276"
+  - "cei #276"
+  - "leb #276"
+  - "lea #275"
+  - "me1 #173"
+  - "2ed #276"
+  - "ptc #mj358"
+  - "5ed #408"
+  - "30a #271"
+  - "wc97 #sg408"
+  - "4bb #358"
+  scryfall: "!\"Winter Orb\" s:3ed cn:\"280\""
+  scryfall_url: "https://scryfall.com/card/3ed/280"
+  scryfall_uri: "https://scryfall.com/card/3ed/280/winter-orb"
+  orient: upright
+  session: 1
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-11_135444/001-1-winter-orb-3ed-280.jpg"
+  price:
+    scope: all_prints
+    print_count: 21
+    priced_count: 14
+    usd_min: 10.98
+    usd_max: 741.2
+    usd_foil_min: 12.59
+    usd_foil_max: 34.22
+    eur_min: 8.15
+    eur_max: 2000.0
+    eur_foil_min: 14.61
+    eur_foil_max: 19.54
+    tix_min: 13.41
+    tix_max: 18.05
+    prices:
+    - set: sld
+      collector_number: "1486"
+      id: "146a0ab1-683e-43e4-a07b-1faa1eb4c7c6"
+      usd: 12.21
+      eur: 13.23
+    - set: fbb
+      collector_number: "280"
+      id: "1e10013c-0dbc-4153-8937-f612ffd93d2f"
+      usd: 89.99
+      eur: 60.82
+    - set: "5ed"
+      collector_number: "408"
+      id: "3a674ec8-5531-4d06-aa57-929c6ac29238"
+      usd: 15.71
+      eur: 11.9
+    - set: "30a"
+      collector_number: "271"
+      id: "3f2eb1b4-60ec-434e-b55c-a149891b96f0"
+      usd: 28.07
+      eur: 10.36
+    - set: ced
+      collector_number: "276"
+      id: "4b98ad27-b00f-408d-9aa3-896ba95a80da"
+      usd: 39.33
+      eur: 26.76
+    - set: "4bb"
+      collector_number: "358"
+      id: "50baf426-ea0a-4875-8fd2-1d45657c74ef"
+      usd: 84.99
+      eur: 79.61
+    - set: cei
+      collector_number: "276"
+      id: "5d106bd3-caf2-49c4-bbe3-f87e11254665"
+      usd: 37.75
+      eur: 25.11
+    - set: ptc
+      collector_number: mj358
+      id: "77b3a82f-ba87-4390-a630-6854f41dd1a7"
+      usd: 15.49
+      eur: 8.15
+    - set: me1
+      collector_number: "173"
+      id: "811a1479-5cc5-4ab0-9cab-96d5bff31996"
+      tix: 18.05
+    - set: sld
+      collector_number: "2400"
+      id: "838f66d8-4f2d-4418-958c-e79aee0ce8aa"
+      usd_foil: 14.86
+      eur_foil: 14.61
+    - set: leb
+      collector_number: "276"
+      id: "847de6a4-a268-492e-a4d2-5b12237bc130"
+      eur: 605.39
+    - set: "30a"
+      collector_number: "568"
+      id: "8d2599fa-2d7d-4e19-ab4e-60448c5a96d2"
+      eur: 125.0
+    - set: sld
+      collector_number: "1486★"
+      id: "9076a877-d2c3-43f8-8f27-29434a06816f"
+      usd_foil: 12.59
+    - set: lea
+      collector_number: "275"
+      id: "9359f60c-9a27-4e53-b35b-964a121a6fba"
+      usd: 741.2
+      eur: 1425.3
+    - set: ema
+      collector_number: "234"
+      id: ab3cec7e-513e-400d-a1a8-2c71cdde02c6
+      usd: 18.99
+      usd_foil: 34.22
+      eur: 11.55
+      eur_foil: 19.54
+      tix: 13.41
+    - set: "4ed"
+      collector_number: "358"
+      id: d60ee90d-5f7b-4294-8d52-9744fada8d36
+      usd: 13.01
+      eur: 12.86
+    - set: sum
+      collector_number: "280"
+      id: e6ce50ee-2c4d-4137-82f3-e61bbc7ed8ca
+      eur: 2000.0
+    - set: "2ed"
+      collector_number: "276"
+      id: ee9eb598-d2ef-4b3d-8038-bc33dc5e123e
+      usd: 103.31
+      eur: 101.96
+    - set: prm
+      collector_number: "46922"
+      id: f427e639-c0f2-43f8-9c75-a3a6dc9f6767
+    - set: "3ed"
+      collector_number: "280"
+      id: f5c6d64b-f49c-4b41-bd25-3d29c896a9a8
+      usd: 19.6
+      eur: 16.23
+    - set: wc97
+      collector_number: sg408
+      id: f734d028-c3d0-40ae-8960-8b73906640e7
+      usd: 10.98
+      eur: 10.95
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1797011696.358
+- event: card
+  name: Callous Inspector
+  oracle_id: "5d950fd4-8956-4b1a-ab0f-ab31bcffce4e"
+  score: 0.925
+  ocr_conf: 0.0
+  votes: 2
+  reader: image
+  method: image
+  inliers: 107
+  runner_up: 8
+  set: tla
+  collector_number: "89"
+  set_exact: true
+  set_confidence: exact
+  scryfall: "!\"Callous Inspector\" s:tla cn:\"89\""
+  scryfall_url: "https://scryfall.com/card/tla/89"
+  scryfall_uri: "https://scryfall.com/card/tla/89/callous-inspector"
+  orient: upright
+  session: 6
+  image: "/home/ryanw/.local/share/mtgcat/scans/2026-12-11_135744/001-6-callous-inspector-tla-89.jpg"
+  price:
+    scope: print
+    set: tla
+    collector_number: "89"
+    usd: 0.12
+    usd_foil: 0.26
+    eur: 0.07
+    eur_foil: 0.22
+    tix: 0.03
+    price_source: snapshot
+    snapshot_date: "2026-12-09"
+  ts: 1797011910.96
