@@ -1,4 +1,6 @@
 /target/
+/gui/target/
+/mtgcatweb/target/
 # Card data cache (Scryfall data must not be redistributed; it lives in ~/.local/share/mtgcat)
 /data/
 *.jsonl
