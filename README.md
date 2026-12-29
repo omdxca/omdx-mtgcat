@@ -59,6 +59,12 @@ mtgcat mpv --max-card-count 9    # several cards at once, e.g. a binder page
 mtgcat mpv --preview-width 1920  # larger preview (default 960), e.g. for a demo recording
 ```
 
+## iPhone app
+
+A native iPhone scanner lives in [`ios/`](ios/README.md). It runs the camera, on-device
+recognition, catalog, prices and YAML export on the phone. Build it with Xcode; see
+[ios/README.md](ios/README.md) for signing with a free Apple ID and installing on the device.
+
 ## Documentation
 
 Full documentation: [docs/USAGE.md](docs/USAGE.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
