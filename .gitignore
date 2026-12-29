@@ -15,3 +15,9 @@
 /debug*/
 # Python bytecode caches
 __pycache__/
+# iOS / Xcode
+/ios/DerivedData/
+/ios/**/xcuserdata/
+/ios/**/*.xcuserstate
+/ios/.build/
+
