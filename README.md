@@ -59,6 +59,11 @@ mtgcat mpv --max-card-count 9    # several cards at once, e.g. a binder page
 mtgcat mpv --preview-width 1920  # larger preview (default 960), e.g. for a demo recording
 ```
 
+## Desktop GUI
+
+Ubuntu desktop windows for scanning and for the phone-camera server live in [`gui/`](gui/README.md)
+(`mtgcat-gui`, `mtgcatweb-gui`). They drive the existing `mtgcat` and `mtgcatweb` programs.
+
 ## Documentation
 
 Full documentation: [docs/USAGE.md](docs/USAGE.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).

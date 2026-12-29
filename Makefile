@@ -71,7 +71,7 @@ else
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help check-cargo build build-release release publish test deps install install-local uninstall uninstall-deb deb deb-cargo-deb deb-dpkg-deb clean web web-test install-web-local
+.PHONY: help check-cargo build build-release release publish test deps install install-local uninstall uninstall-deb deb deb-cargo-deb deb-dpkg-deb clean web web-test install-web-local gui gui-test
 
 help: ## Show this help
 	@echo "$(NAME) $(VERSION)"
@@ -95,11 +95,13 @@ build-release: check-cargo ## Optimized build of mtgcat (target/release/mtgcat) 
 
 test: check-cargo ## Run the test suite (no camera, no network needed)
 	$(CARGO) test $(CARGOFLAGS)
+	@if pkg-config --exists gtk4 libadwaita-1 2>/dev/null; then $(MAKE) --no-print-directory gui-test; else echo "gui tests skipped (install libgtk-4-dev libadwaita-1-dev)"; fi
 
 install: deb ## Build the Debian package and install it (sudo apt install -y ./target/debian/...)
 	sudo apt install -y --reinstall ./$(DEB_FILE)
 
 install-local: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local), no sudo
+	@if test "$(HAVE_GTK)" = yes; then $(MAKE) --no-print-directory gui; fi
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(NAME)
 	test ! -f $(MAN_SRC) || install -Dm644 $(MAN_SRC) $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	test ! -f $(DOC_SRC) || install -Dm644 $(DOC_SRC) $(DESTDIR)$(DOCDIR)/README.md
@@ -107,9 +109,29 @@ install-local: build-release ## Install to $(DESTDIR)$(PREFIX) (default ~/.local
 	test ! -f LICENSE || install -Dm644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
 	test ! -f NOTICE || install -Dm644 NOTICE $(DESTDIR)$(DOCDIR)/NOTICE
 	install -Dm755 $(WEB_BIN) $(DESTDIR)$(BINDIR)/mtgcatweb
+	@if test -x $(GUI_BIN) && test -x $(WEB_GUI_BIN); then \
+	  install -Dm755 $(GUI_BIN) $(DESTDIR)$(BINDIR)/mtgcat-gui; \
+	  install -Dm755 $(WEB_GUI_BIN) $(DESTDIR)$(BINDIR)/mtgcatweb-gui; \
+	  install -Dm644 gui/data/ca.omdx.mtgcat.desktop $(DESTDIR)$(PREFIX)/share/applications/ca.omdx.mtgcat.desktop; \
+	  install -Dm644 gui/data/ca.omdx.mtgcatweb.desktop $(DESTDIR)$(PREFIX)/share/applications/ca.omdx.mtgcatweb.desktop; \
+	  install -Dm644 gui/data/icons/mtgcat.png $(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/mtgcat.png; \
+	  install -Dm644 gui/README.md $(DESTDIR)$(DOCDIR)/gui/README.md; \
+	fi
 
 # mtgcatweb: the phone web camera (own crate in mtgcatweb/, see mtgcatweb/README.md).
 WEB_BIN := mtgcatweb/target/release/mtgcatweb
+# Desktop GUIs (own crate in gui/, see gui/README.md). Built when GTK 4 / libadwaita headers exist.
+GUI_BIN := gui/target/release/mtgcat-gui
+WEB_GUI_BIN := gui/target/release/mtgcatweb-gui
+HAVE_GTK := $(shell pkg-config --exists gtk4 libadwaita-1 2>/dev/null && echo yes)
+
+gui: ## Build the desktop GUIs: gui/target/release/mtgcat-gui and mtgcatweb-gui
+	@command -v $(CARGO) >/dev/null || { echo "error: $(CARGO) not found (rustup toolchain expected in ~/.cargo/bin)"; exit 1; }
+	@pkg-config --exists gtk4 libadwaita-1 || { echo "error: GTK 4 / libadwaita development files not found (libgtk-4-dev libadwaita-1-dev)"; exit 1; }
+	$(CARGO) build --release --manifest-path gui/Cargo.toml $(CARGOFLAGS)
+
+gui-test: ## Run the desktop GUI tests (no camera, no display needed)
+	$(CARGO) test --manifest-path gui/Cargo.toml $(CARGOFLAGS)
 
 web: ## Build mtgcatweb (phone web camera): mtgcatweb/target/release/mtgcatweb
 	@command -v $(CARGO) >/dev/null || { echo "error: $(CARGO) not found (rustup toolchain expected in ~/.cargo/bin)"; exit 1; }
@@ -124,6 +146,12 @@ install-web-local: web ## Install mtgcatweb to $(DESTDIR)$(PREFIX)/bin (default 
 uninstall: ## Remove what `make install-local` installed (cached card data in the user's data dir is kept)
 	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
 	rm -f $(DESTDIR)$(BINDIR)/mtgcatweb
+	rm -f $(DESTDIR)$(BINDIR)/mtgcat-gui $(DESTDIR)$(BINDIR)/mtgcatweb-gui
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/ca.omdx.mtgcat.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/ca.omdx.mtgcatweb.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/mtgcat.png
+	rm -f $(DESTDIR)$(DOCDIR)/gui/README.md
+	-rmdir $(DESTDIR)$(DOCDIR)/gui 2>/dev/null
 	rm -f $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	rm -f $(DESTDIR)$(DOCDIR)/README.md $(DESTDIR)$(DOCDIR)/docs/USAGE.md
 	-rmdir $(DESTDIR)$(DOCDIR)/docs 2>/dev/null
@@ -139,11 +167,14 @@ deb: deb-$(DEB_BACKEND) ## Debian package: target/debian/mtgcat_<version>-1_<arc
 # mtgcatweb is a separate crate, so build its release binary first; cargo-deb then
 # packs it from the assets list in Cargo.toml.
 deb-cargo-deb: check-cargo web
+	@if test "$(HAVE_GTK)" = yes; then $(MAKE) --no-print-directory gui; else echo "gui not built (GTK 4 / libadwaita headers missing); packing CLI binaries only"; fi
 	$(CARGO) deb $(CARGOFLAGS)
+	@if test -x $(GUI_BIN); then $(MAKE) --no-print-directory deb-add-gui; fi
 
 # Fallback when cargo-deb is not installed: stage with `make install-local`, write
 # DEBIAN/control, build with dpkg-deb. Needs only dpkg-deb (dpkg).
 deb-dpkg-deb: check-cargo build-release
+	@if test "$(HAVE_GTK)" = yes; then $(MAKE) --no-print-directory gui; else echo "gui not built (GTK 4 / libadwaita headers missing); packing CLI binaries only"; fi
 	@test -n "$(VERSION)" || { echo "error: could not read version from Cargo.toml"; exit 1; }
 	rm -rf $(DEB_STAGE)
 	$(MAKE) --no-print-directory install-local DESTDIR=$(CURDIR)/$(DEB_STAGE) PREFIX=/usr
@@ -156,7 +187,7 @@ deb-dpkg-deb: check-cargo build-release
 	  "Section: utils" \
 	  "Priority: optional" \
 	  "Installed-Size: $$(du -sk $(DEB_STAGE)/usr | cut -f1)" \
-	  "Depends: $(DEB_DEPENDS)" \
+	  "Depends: $(DEB_DEPENDS)$$(test -x $(DEB_STAGE)/usr/bin/mtgcat-gui && echo ', libgtk-4-1, libadwaita-1-0')" \
 	  "Description: $(DEB_DESC)" \
 	  > $(DEB_STAGE)/DEBIAN/control
 	dpkg-deb --root-owner-group --build $(DEB_STAGE) $(DEB_FILE)
@@ -165,7 +196,23 @@ uninstall-deb: ## Remove the Debian package (sudo apt remove mtgcat)
 	sudo apt remove mtgcat
 
 clean: ## Remove build output (cargo clean); installed files and card data are untouched
-	@if test -f Cargo.toml && command -v $(CARGO) >/dev/null; then $(CARGO) clean; $(CARGO) clean --manifest-path mtgcatweb/Cargo.toml; else rm -rf target mtgcatweb/target; fi
+	@if test -f Cargo.toml && command -v $(CARGO) >/dev/null; then $(CARGO) clean; $(CARGO) clean --manifest-path mtgcatweb/Cargo.toml; $(CARGO) clean --manifest-path gui/Cargo.toml; else rm -rf target mtgcatweb/target gui/target; fi
+
+# After cargo-deb, add the GUI binaries, launchers and icon when they were built.
+# Kept out of Cargo.toml assets so `make deb` still works on a machine without GTK.
+deb-add-gui:
+	rm -rf $(DEB_DIR)/gui-stage
+	dpkg-deb -R $(DEB_FILE) $(DEB_DIR)/gui-stage
+	install -Dm755 $(GUI_BIN) $(DEB_DIR)/gui-stage/usr/bin/mtgcat-gui
+	install -Dm755 $(WEB_GUI_BIN) $(DEB_DIR)/gui-stage/usr/bin/mtgcatweb-gui
+	install -Dm644 gui/data/ca.omdx.mtgcat.desktop $(DEB_DIR)/gui-stage/usr/share/applications/ca.omdx.mtgcat.desktop
+	install -Dm644 gui/data/ca.omdx.mtgcatweb.desktop $(DEB_DIR)/gui-stage/usr/share/applications/ca.omdx.mtgcatweb.desktop
+	install -Dm644 gui/data/icons/mtgcat.png $(DEB_DIR)/gui-stage/usr/share/icons/hicolor/256x256/apps/mtgcat.png
+	install -Dm644 gui/README.md $(DEB_DIR)/gui-stage/usr/share/doc/mtgcat/gui/README.md
+	@if ! grep -q libgtk-4-1 $(DEB_DIR)/gui-stage/DEBIAN/control; then \
+	  sed -i 's/^Depends: /Depends: libgtk-4-1, libadwaita-1-0, /' $(DEB_DIR)/gui-stage/DEBIAN/control; \
+	fi
+	dpkg-deb --root-owner-group --build $(DEB_DIR)/gui-stage $(DEB_FILE)
 
 # ---------------------------------------------------------------------------------------------
 # deps: install build and runtime dependencies (opt-in; uses sudo apt-get).
@@ -173,7 +220,7 @@ clean: ## Remove build output (cargo clean); installed files and card data are u
 # clang and libclang-dev (bindgen, used by v4l2-sys-mit), pkg-config.
 # Runtime: tesseract-ocr and tesseract-ocr-eng (title reader).
 # Scripts and release: curl, jq, gzip (fetch scripts), dpkg-dev (dpkg-deb fallback), gh (GitHub release).
-DEPS_APT     ?= build-essential pkg-config cmake clang libclang-dev tesseract-ocr tesseract-ocr-eng curl jq gzip dpkg-dev gh
+DEPS_APT     ?= build-essential pkg-config cmake clang libclang-dev tesseract-ocr tesseract-ocr-eng curl jq gzip dpkg-dev gh libgtk-4-dev libadwaita-1-dev
 # Optional viewers for `mtgcat mpv` / `mtgcat vlc`. Set DEPS_VIEWERS= to skip them.
 DEPS_VIEWERS ?= mpv vlc
 RUSTUP_URL   ?= https://sh.rustup.rs

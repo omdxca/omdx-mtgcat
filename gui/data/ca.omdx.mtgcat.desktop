@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ryan Warren
+# See LICENSE and NOTICE for details.
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=mtgcat
+Comment=Scan Magic: The Gathering cards from a camera
+Exec=mtgcat-gui
+Icon=mtgcat
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=MTG;Magic;cards;scanner;
+StartupNotify=true
