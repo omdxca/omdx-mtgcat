@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Ryan Warren
+See LICENSE and NOTICE for details.
+-->
+<resources>
+    <string name="app_name">mtgcat</string>
+    <string name="align_card">Align a card in the frame</string>
+    <string name="need_camera">Camera permission is required to scan cards.</string>
+    <string name="need_catalog">Download the card catalog first (Catalog).</string>
+    <string name="torch_off">Torch</string>
+    <string name="torch_on">Torch on</string>
+    <string name="list">List</string>
+    <string name="catalog">Catalog</string>
+    <string name="about">About</string>
+    <string name="no_price">no price</string>
+    <string name="totals">%1$d cards · $%2$.2f</string>
+    <string name="export_yaml">Export YAML</string>
+    <string name="empty_list">No cards to export.</string>
+    <string name="edit_card">Edit card name</string>
+    <string name="edit_qty">Quantity</string>
+    <string name="catalog_missing">No catalog on this phone yet. Download it once; scanning then works offline.</string>
+    <string name="catalog_status">%1$d names, %2$d printings\nSnapshot %3$s\nScryfall updated %4$s</string>
+    <string name="catalog_working">Updating…</string>
+    <string name="catalog_done">Catalog ready. Scanning works offline.</string>
+    <string name="update_catalog">Download / update catalog</string>
+    <string name="update_if_stale">Update if older than a day</string>
+    <string name="about_body">mtgcat for Android\n\nMade by Ryan Warren · omdx.ca\n\nThis program is free software licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See LICENSE and NOTICE.\n\nCard names and prices come from Scryfall at runtime and are not shipped in the APK. Text recognition uses Google ML Kit on-device Latin text recognition.\n\nModified Android port of mtgcat; not the original CLI.</string>
+</resources>

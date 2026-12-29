@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Ryan Warren
+See LICENSE and NOTICE for details.
+-->
+<resources>
+    <style name="Theme.Mtgcat" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#C9A227</item>
+        <item name="colorPrimaryVariant">#8A7018</item>
+        <item name="colorOnPrimary">#1A1408</item>
+        <item name="android:windowBackground">#12100C</item>
+        <item name="android:statusBarColor">#12100C</item>
+        <item name="android:navigationBarColor">#12100C</item>
+    </style>
+</resources>

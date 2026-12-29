@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Ryan Warren
+See LICENSE and NOTICE for details.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#1C1812"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#C9A227"
+        android:pathData="M14,6h20c2,0 4,2 4,4v28c0,2 -2,4 -4,4h-20c-2,0 -4,-2 -4,-4v-28c0,-2 2,-4 4,-4z" />
+    <path
+        android:fillColor="#1C1812"
+        android:pathData="M16,10h16v6h-16z" />
+</vector>
