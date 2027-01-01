@@ -6,6 +6,7 @@ package ca.omdx.mtgcat.data
 
 import android.content.Context
 import ca.omdx.mtgcat.core.Catalog
+import ca.omdx.mtgcat.core.CatalogAssets
 import ca.omdx.mtgcat.core.CatalogParser
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -14,6 +15,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 data class CatalogMeta(
     val fetchedAt: Long,
@@ -21,16 +23,17 @@ data class CatalogMeta(
     val nameCount: Int,
     val printCount: Int,
     val snapshotDate: String,
+    val bundled: Boolean = false,
 )
 
 /**
- * On-device catalog derived from Scryfall `default_cards` bulk data.
- * Downloaded in-app, cached under filesDir, used offline afterwards.
+ * Catalog + prices: bundled APK assets first, then an optional in-app update
+ * cached under filesDir.
  */
 class CatalogStore(private val context: Context) {
     private val dir = File(context.filesDir, "catalog")
-    private val namesFile = File(dir, "names-v1.jsonl")
-    private val printsFile = File(dir, "prints-v1.jsonl")
+    private val namesFile = File(dir, "names.tsv.gz")
+    private val printsFile = File(dir, "prints.tsv.gz")
     private val metaFile = File(dir, "meta.json")
 
     @Volatile
@@ -42,33 +45,64 @@ class CatalogStore(private val context: Context) {
         private set
 
     fun loadCached(): Catalog? {
-        if (!namesFile.exists() || !printsFile.exists()) return null
-        val cards = CatalogParser.loadNamesJsonl(namesFile.readText())
-        val prints = CatalogParser.loadPrintsJsonl(printsFile.readText())
-        val c = Catalog.fromEntries(cards, prints)
-        catalog = c
-        meta = readMeta()
-        return c
+        if (namesFile.exists() && printsFile.exists()) {
+            namesFile.inputStream().use { n ->
+                printsFile.inputStream().use { p ->
+                    val c = CatalogAssets.load(n, p)
+                    catalog = c
+                    meta = readMeta()
+                    return c
+                }
+            }
+        }
+        return loadBundled()
     }
 
-    fun readMeta(): CatalogMeta? {
-        if (!metaFile.exists()) return null
+    fun loadBundled(): Catalog? {
         return try {
-            val o = JSONObject(metaFile.readText())
-            CatalogMeta(
-                fetchedAt = o.optLong("fetched_at"),
-                sourceUpdatedAt = o.optString("source_updated_at"),
-                nameCount = o.optInt("count"),
-                printCount = o.optInt("print_count"),
-                snapshotDate = o.optString("snapshot_date"),
-            )
+            context.assets.open("catalog/names.tsz").use { n ->
+                context.assets.open("catalog/prints.tsz").use { p ->
+                    val c = CatalogAssets.load(n, p)
+                    catalog = c
+                    meta = readBundledMeta()
+                    c
+                }
+            }
         } catch (_: Exception) {
             null
         }
     }
 
+    fun readMeta(): CatalogMeta? {
+        if (metaFile.exists()) {
+            parseMeta(metaFile.readText(), bundled = false)?.let { return it }
+        }
+        return readBundledMeta()
+    }
+
+    private fun readBundledMeta(): CatalogMeta? = try {
+        parseMeta(context.assets.open("catalog/meta.json").bufferedReader().readText(), bundled = true)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun parseMeta(text: String, bundled: Boolean): CatalogMeta? = try {
+        val o = JSONObject(text)
+        CatalogMeta(
+            fetchedAt = o.optLong("fetched_at", o.optLong("built_at_unix")),
+            sourceUpdatedAt = o.optString("source_updated_at"),
+            nameCount = o.optInt("count"),
+            printCount = o.optInt("print_count"),
+            snapshotDate = o.optString("snapshot_date"),
+            bundled = bundled,
+        )
+    } catch (_: Exception) {
+        null
+    }
+
     fun isFresh(nowMs: Long = System.currentTimeMillis()): Boolean {
         val m = meta ?: readMeta() ?: return false
+        if (m.bundled) return true
         return nowMs / 1000 - m.fetchedAt < 24 * 3600 && namesFile.exists()
     }
 
@@ -76,15 +110,8 @@ class CatalogStore(private val context: Context) {
         fun onProgress(stage: String, done: Long, total: Long)
     }
 
-    /**
-     * Download Scryfall default_cards (JSONL, gzip) and rebuild the local catalog.
-     * Follows Scryfall API etiquette: User-Agent, Accept, bulk-data listing first.
-     */
     fun update(force: Boolean, progress: Progress?): Catalog {
         if (!force && isFresh() && catalog != null) return catalog!!
-        if (!force && isFresh()) {
-            loadCached()?.let { return it }
-        }
         progress?.onProgress("Looking up Scryfall bulk data", 0, 0)
         val listing = httpGet("https://api.scryfall.com/bulk-data")
         val data = JSONObject(listing).getJSONArray("data")
@@ -101,8 +128,6 @@ class CatalogStore(private val context: Context) {
         if (downloadUri.isNullOrEmpty()) error("Scryfall bulk listing has no default_cards file")
         progress?.onProgress("Downloading card data", 0, 0)
         dir.mkdirs()
-        val tmpNames = File(dir, "names-v1.jsonl.tmp")
-        val tmpPrints = File(dir, "prints-v1.jsonl.tmp")
         val conn = open(downloadUri)
         try {
             val raw = conn.inputStream
@@ -113,8 +138,8 @@ class CatalogStore(private val context: Context) {
             val lines = generateSequence { reader.readLine() }
             progress?.onProgress("Parsing printings", 0, 0)
             val parsed = CatalogParser.parseJsonl(lines)
-            tmpNames.writeText(CatalogParser.namesToJsonl(parsed.cards))
-            tmpPrints.writeText(CatalogParser.printsToJsonl(parsed.printings))
+            writeTsvGz(File(dir, "names.tsv.gz.tmp"), namesTsv(parsed.cards))
+            writeTsvGz(File(dir, "prints.tsv.gz.tmp"), printsTsv(parsed.printings))
             val date = java.time.LocalDate.now().toString()
             val metaObj = JSONObject()
                 .put("schema", 1)
@@ -125,8 +150,8 @@ class CatalogStore(private val context: Context) {
                 .put("print_count", parsed.printings.size)
                 .put("snapshot_date", date)
             File(dir, "meta.json.tmp").writeText(metaObj.toString(2))
-            tmpNames.renameTo(namesFile)
-            tmpPrints.renameTo(printsFile)
+            File(dir, "names.tsv.gz.tmp").renameTo(namesFile)
+            File(dir, "prints.tsv.gz.tmp").renameTo(printsFile)
             File(dir, "meta.json.tmp").renameTo(metaFile)
             val c = Catalog.fromEntries(parsed.cards, parsed.printings)
             catalog = c
@@ -140,6 +165,30 @@ class CatalogStore(private val context: Context) {
 
     companion object {
         const val USER_AGENT = "mtgcat-android/0.1.0 (personal card scanner; ryanw@buzz)"
+
+        fun namesTsv(cards: List<ca.omdx.mtgcat.core.CardEntry>): String = buildString {
+            for (c in cards) {
+                append(esc(c.name)).append('\t').append(esc(c.oracleId)).append('\t')
+                    .append(esc(c.faces.joinToString("|"))).append('\t').append(esc(c.uri ?: "")).append('\n')
+            }
+        }
+
+        fun printsTsv(prints: List<ca.omdx.mtgcat.core.Printing>): String = buildString {
+            for (p in prints) {
+                append(esc(p.id)).append('\t').append(esc(p.name)).append('\t').append(esc(p.set)).append('\t')
+                    .append(esc(p.collectorNumber)).append('\t').append(esc(p.oracleId)).append('\t')
+                    .append(esc(p.finishes)).append('\t')
+                    .append(p.usd ?: "").append('\t').append(p.usdFoil ?: "").append('\t')
+                    .append(p.usdEtched ?: "").append('\t').append(p.eur ?: "").append('\t')
+                    .append(p.eurFoil ?: "").append('\t').append(p.tix ?: "").append('\n')
+            }
+        }
+
+        private fun esc(s: String) = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+
+        private fun writeTsvGz(file: File, text: String) {
+            GZIPOutputStream(file.outputStream()).bufferedWriter().use { it.write(text) }
+        }
 
         fun open(url: String): HttpURLConnection {
             val conn = URL(url).openConnection() as HttpURLConnection

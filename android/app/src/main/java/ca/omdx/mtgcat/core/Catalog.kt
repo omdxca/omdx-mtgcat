@@ -39,6 +39,8 @@ data class Printing(
     val eur: Double? = null,
     val eurFoil: Double? = null,
     val tix: Double? = null,
+    /** Scryfall finishes, comma-separated: nonfoil,foil,etched. */
+    val finishes: String = "",
 )
 
 class Catalog(

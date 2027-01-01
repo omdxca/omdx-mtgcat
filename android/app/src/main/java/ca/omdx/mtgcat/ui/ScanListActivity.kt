@@ -35,12 +35,14 @@ class ScanListActivity : AppCompatActivity() {
             onEdit = { edit(it) },
             onDelete = { rec ->
                 (application as MtgcatApp).scanList.delete(rec.id)
+                (application as MtgcatApp).persistLibrary()
                 reload()
             },
         )
         binding.recycler.layoutManager = LinearLayoutManager(this)
         binding.recycler.adapter = adapter
         binding.btnExport.setOnClickListener { exportYaml() }
+        binding.btnSync.setOnClickListener { startActivity(Intent(this, PairActivity::class.java)) }
         reload()
     }
 
@@ -67,6 +69,7 @@ class ScanListActivity : AppCompatActivity() {
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
                     (application as MtgcatApp).scanList.update(rec.id) { it.copy(name = name) }
+                    (application as MtgcatApp).persistLibrary()
                     reload()
                 }
             }
@@ -86,6 +89,7 @@ class ScanListActivity : AppCompatActivity() {
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 val q = input.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: rec.quantity
                 (application as MtgcatApp).scanList.update(rec.id) { it.copy(quantity = q) }
+                (application as MtgcatApp).persistLibrary()
                 reload()
             }
             .setNegativeButton(android.R.string.cancel, null)

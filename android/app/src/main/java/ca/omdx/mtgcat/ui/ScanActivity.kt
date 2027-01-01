@@ -49,7 +49,14 @@ class ScanActivity : AppCompatActivity() {
         val app = application as MtgcatApp
         refreshTotals()
         if (app.catalogStore.catalog == null) {
-            binding.status.text = getString(R.string.need_catalog)
+            binding.status.text = getString(R.string.catalog_loading)
+            binding.root.postDelayed({
+                if (app.catalogStore.catalog == null) {
+                    binding.status.text = getString(R.string.need_catalog)
+                } else {
+                    binding.status.text = ""
+                }
+            }, 400)
         }
         binding.btnTorch.setOnClickListener { toggleTorch() }
         binding.btnList.setOnClickListener { startActivity(Intent(this, ScanListActivity::class.java)) }
@@ -67,7 +74,9 @@ class ScanActivity : AppCompatActivity() {
         refreshTotals()
         val app = application as MtgcatApp
         if (app.catalogStore.catalog == null) {
-            binding.status.text = getString(R.string.need_catalog)
+            binding.status.text = getString(R.string.catalog_loading)
+        } else {
+            binding.status.text = ""
         }
     }
 
@@ -158,6 +167,7 @@ class ScanActivity : AppCompatActivity() {
                 if (added != null) {
                     session++
                     analyzer?.resetSession()
+                    app.persistLibrary()
                     binding.lastCard.text = added.displayName()
                     binding.lastPrice.text = added.price?.text() ?: getString(R.string.no_price)
                     refreshTotals()

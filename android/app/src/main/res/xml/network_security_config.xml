@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Ryan Warren
+See LICENSE and NOTICE for details.
+-->
+<network-security-config>
+    <!-- Cleartext is allowed only so the app can download mtgcatweb's CA from HTTP :8080.
+         Library upload is refused in code unless the URL is HTTPS or loopback. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -34,6 +34,12 @@ See LICENSE and NOTICE for details.
         android:layout_weight="1" />
 
     <Button
+        android:id="@+id/btnSync"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/sync_library" />
+
+    <Button
         android:id="@+id/btnExport"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

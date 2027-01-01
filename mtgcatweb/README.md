@@ -5,6 +5,12 @@ See LICENSE and NOTICE for details.
 -->
 # mtgcatweb
 
+The native Android app can pair with this server and upload its scanned-cards
+library: `POST https://HOST:8443/api/library` with the YAML body. The file is
+saved as `~/.local/share/mtgcat/scans/android-library.yaml`. Pairing downloads
+the CA from HTTP `:8080` and pins its SHA-256 fingerprint; the library itself
+is sent only over HTTPS.
+
 An HTTPS web camera for mtgcat. The phone's browser (Chrome or Safari on
 iPhone) opens the rear camera and sends JPEG frames over a WebSocket.
 mtgcatweb writes them into the v4l2loopback device `/dev/video10` through

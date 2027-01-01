@@ -64,7 +64,18 @@ object CatalogParser {
             eur = money(prices, "eur"),
             eurFoil = money(prices, "eur_foil"),
             tix = money(prices, "tix"),
+            finishes = finishesOf(obj),
         )
+    }
+
+    fun finishesOf(obj: JSONObject): String {
+        val arr = obj.optJSONArray("finishes") ?: return ""
+        val parts = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i)
+            if (s.isNotEmpty()) parts.add(s)
+        }
+        return parts.joinToString(",")
     }
 
     data class ParsedCatalog(

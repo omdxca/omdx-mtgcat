@@ -49,6 +49,19 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+    androidResources {
+        noCompress += listOf("tsz")
+    }
+}
+
+tasks.register("generateCatalogAssets") {
+    group = "mtgcat"
+    description = "Rebuild bundled catalog/price assets from Scryfall default_cards"
+    doLast {
+        exec {
+            commandLine("python3", file("../scripts/build-catalog-assets.py").absolutePath)
+        }
+    }
 }
 
 dependencies {
