@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Ryan Warren
+See LICENSE and NOTICE for details.
+-->
+<resources>
+    <string name="app_name">mtgcat</string>
+    <string name="align_card">Align a card in the frame</string>
+    <string name="need_camera">Camera permission is required to scan cards.</string>
+    <string name="need_catalog">Catalog is not ready yet. Open Catalog to update over Wi-Fi.</string>
+    <string name="catalog_loading">Loading bundled catalog…</string>
+    <string name="sync_library">Sync to buzz</string>
+    <string name="pair">Pair with mtgcatweb</string>
+    <string name="pair_help">Enter the PC host (buzz). The app downloads mtgcatweb\'s CA over HTTP :8080, pins its SHA-256 fingerprint, then sends the library over HTTPS :8443. Compare the fingerprint with the one printed by mtgcatweb.</string>
+    <string name="fingerprint_hint">CA SHA-256 fingerprint (optional if you confirm after download)</string>
+    <string name="need_host">Enter the mtgcatweb host.</string>
+    <string name="pairing">Downloading CA…</string>
+    <string name="syncing">Uploading library over HTTPS…</string>
+    <string name="pair_first">Pair with mtgcatweb first.</string>
+    <string name="paired_as">Paired with %1$s\nCA %2$s</string>
+    <string name="torch_off">Torch</string>
+    <string name="torch_on">Torch on</string>
+    <string name="list">List</string>
+    <string name="catalog">Catalog</string>
+    <string name="about">About</string>
+    <string name="no_price">no price</string>
+    <string name="totals">%1$d cards · $%2$.2f</string>
+    <string name="export_yaml">Export YAML</string>
+    <string name="empty_list">No cards to export.</string>
+    <string name="edit_card">Edit card name</string>
+    <string name="edit_qty">Quantity</string>
+    <string name="catalog_missing">Bundled catalog missing. Use update over Wi-Fi.</string>
+    <string name="catalog_status">%1$d names, %2$d printings\nSnapshot %3$s\nScryfall updated %4$s</string>
+    <string name="catalog_working">Updating…</string>
+    <string name="catalog_done">Catalog ready. Scanning works offline.</string>
+    <string name="update_catalog">Download / update catalog</string>
+    <string name="update_if_stale">Update if older than a day</string>
+    <string name="about_body">mtgcat for Android\n\nMade by Ryan Warren · omdx.ca\n\nThis program is free software licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See LICENSE and NOTICE.\n\nCard names and prices come from Scryfall. A compact catalog snapshot is bundled in the APK; an optional Wi-Fi update refreshes it. Text recognition uses Google ML Kit on-device Latin text recognition.\n\nModified Android port of mtgcat; not the original CLI.</string>
+</resources>

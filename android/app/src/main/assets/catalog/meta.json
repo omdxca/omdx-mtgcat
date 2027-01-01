@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "scryfall-default_cards",
+  "source_updated_at": "2027-01-01T10:06:28.065+00:00",
+  "built_at": "2027-01-01T19:35:29Z",
+  "snapshot_date": "2027-01-01",
+  "count": 35461,
+  "print_count": 110928,
+  "names_asset": "catalog/names.tsz",
+  "prints_asset": "catalog/prints.tsz"
+}

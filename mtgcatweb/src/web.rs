@@ -36,6 +36,8 @@ pub struct AppState {
     pub client: reqwest::Client,
     pub max_frame: usize,
     pub gps: Arc<GpsStore>,
+    /// Directory for phone library YAML (`android-library.yaml`).
+    pub library_dir: std::path::PathBuf,
 }
 
 impl AppState {
@@ -60,6 +62,7 @@ impl AppState {
             client,
             max_frame,
             gps: Arc::new(GpsStore::new()),
+            library_dir: crate::library::default_dir(),
         }
     }
 }
@@ -80,6 +83,7 @@ pub fn https_router(state: AppState) -> Router {
         .route("/ws", get(ws_upgrade))
         .route("/api/status", get(status))
         .route("/api/gps", post(gps_post).delete(gps_delete))
+        .route("/api/library", post(library_post))
         .route("/ca.crt", get(ca_crt))
         .route(
             "/preview/snapshot.jpg",
@@ -166,6 +170,30 @@ async fn gps_post(State(s): State<AppState>, body: axum::body::Bytes) -> Respons
 async fn gps_delete(State(s): State<AppState>) -> Response {
     s.gps.clear();
     gps_result(Ok(GpsUpdate::Cleared))
+}
+
+/// `POST /api/library`: save the phone's YAML library next to the scans.
+async fn library_post(State(s): State<AppState>, body: axum::body::Bytes) -> Response {
+    let text = match std::str::from_utf8(&body) {
+        Ok(t) => t,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "library must be UTF-8 YAML"})),
+            )
+                .into_response();
+        }
+    };
+    match crate::library::save(&s.library_dir, text) {
+        Ok(path) => no_store(
+            Json(serde_json::json!({"ok": true, "path": path.display().to_string()})).into_response(),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
 }
 
 async fn ws_upgrade(State(s): State<AppState>, ws: WebSocketUpgrade) -> Response {
@@ -344,7 +372,40 @@ mod tests {
             get(app.clone(), "/api/status").await.0,
             StatusCode::NOT_FOUND
         );
-        assert_eq!(get(app, "/camera").await.0, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(get(app.clone(), "/camera").await.0, StatusCode::TEMPORARY_REDIRECT);
+        let post = app
+            .oneshot(
+                Request::post("/api/library")
+                    .body(Body::from("- event: card\n  name: Fog\n"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn https_library_upload_writes_yaml() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(None);
+        s.library_dir = dir.path().to_path_buf();
+        let app = https_router(s);
+        let yaml = "- event: card\n  name: Fog\n";
+        let r = app
+            .oneshot(
+                Request::post("/api/library")
+                    .header(header::CONTENT_TYPE, "text/yaml")
+                    .body(Body::from(yaml))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["ok"], true);
+        let saved = std::fs::read_to_string(dir.path().join("android-library.yaml")).unwrap();
+        assert_eq!(saved, yaml);
     }
 
     #[tokio::test]
